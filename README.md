@@ -1,4 +1,4 @@
-# Cal AI Harness v1
+# Cal AI Harness v1 - Tin Can
 
 Desktop AI agent app: a quiet, keyboard-first workbench for working with an
 OpenAI-compatible API through a local desktop window (pywebview + Qt on Linux).
