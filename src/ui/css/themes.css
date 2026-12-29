@@ -1,0 +1,84 @@
+/* Cal AI Harness themes — see DESIGN.md */
+
+:root {
+  /* Dark (default) */
+  --bg: #0A0807;
+  --surface: #12100F;
+  --surface-2: #1C1917;
+  --border: #2A2625;
+  --text: #E6E2DE;
+  --muted: #99918B;
+  --accent: #FF3B00;
+  --accent-text: #FF7845;
+  --on-accent: #0A0807;
+  --success: #7FC97F;
+  --warning: #E5C078;
+  --danger: #FF6B6B;
+
+  --success-rgb: 127, 201, 127;
+  --warning-rgb: 229, 192, 120;
+  --danger-rgb: 255, 107, 107;
+
+  --radius: 6px;
+  --radius-panel: 10px;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+[data-theme="light"] {
+  --bg: #FAF8F6;
+  --surface: #FFFFFF;
+  --surface-2: #F1EDEA;
+  --border: #E0DAD6;
+  --text: #171311;
+  --muted: #6B625C;
+  --accent: #FF3B00;
+  --accent-text: #B93C0B;
+  --on-accent: #0A0807;
+  --success: #1F7A34;
+  --warning: #8A5A00;
+  --danger: #B42318;
+
+  --success-rgb: 31, 122, 52;
+  --warning-rgb: 138, 90, 0;
+  --danger-rgb: 180, 35, 24;
+}
+
+[data-theme="beige"] {
+  --bg: #F1E9DA;
+  --surface: #F8F2E6;
+  --surface-2: #E8DDC9;
+  --border: #D6C8AE;
+  --text: #2B2218;
+  --muted: #695C4B;
+  --accent: #D9480F;
+  --accent-text: #9A3412;
+  --on-accent: #0A0807;
+  --success: #2F6B2A;
+  --warning: #7A4F00;
+  --danger: #9F1C12;
+
+  --success-rgb: 47, 107, 42;
+  --warning-rgb: 122, 79, 0;
+  --danger-rgb: 159, 28, 18;
+}
+
+[data-theme="github-dark"] {
+  --bg: #0D1117;
+  --surface: #161B22;
+  --surface-2: #21262D;
+  --border: #30363D;
+  --text: #E6EDF3;
+  --muted: #8B949E;
+  --accent: #2F81F7;
+  --accent-text: #58A6FF;
+  --on-accent: #0D1117;
+  --success: #3FB950;
+  --warning: #D29922;
+  --danger: #FF7B72;
+
+  --success-rgb: 63, 185, 80;
+  --warning-rgb: 210, 153, 34;
+  --danger-rgb: 255, 123, 114;
+}
