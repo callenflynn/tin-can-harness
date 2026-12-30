@@ -16,10 +16,14 @@ KEYRING_KEY = "api_key"
 
 DEFAULT_SETTINGS = {
     "base_url": "https://ai.callen.page/v1",
-    "theme": "system",
+    "theme": "ember",
     "mode": "Plan",
+    "approval": "Smart",
+    "persistent": False,
+    "provider": "",
     "model": "",
     "project_folder": "",
+    "onboarding_done": False,
 }
 
 
@@ -142,11 +146,26 @@ class Store:
         )
         self.conn.commit()
 
+    def set_session_model(self, sid: str, model: str) -> None:
+        self.conn.execute(
+            "UPDATE sessions SET model = ?, updated_at = ? WHERE id = ?",
+            (model, now(), sid),
+        )
+        self.conn.commit()
+
     def delete_session(self, sid: str) -> None:
         self.conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
         self.conn.commit()
 
     # messages
+
+    def has_successful_reply(self) -> bool:
+        """True when at least one assistant message with text is stored."""
+        row = self.conn.execute(
+            "SELECT 1 FROM messages "
+            "WHERE role = 'assistant' AND content IS NOT NULL AND TRIM(content) != '' LIMIT 1"
+        ).fetchone()
+        return row is not None
 
     def append_message(
         self,

@@ -32,11 +32,24 @@ class ApiClient:
         api_key: str | None = None,
         timeout: httpx.Timeout | float = DEFAULT_TIMEOUT,
     ):
+        self._base_url = ""
+        self._client: httpx.Client | None = None
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
-        self._client = httpx.Client(base_url=self.base_url, timeout=timeout)
+        self._client = httpx.Client(base_url=self._base_url, timeout=timeout)
         self._current_response: httpx.Response | None = None
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    @base_url.setter
+    def base_url(self, value: str) -> None:
+        # Switching providers must also move the underlying httpx client.
+        self._base_url = (value or "").rstrip("/")
+        if self._client is not None:
+            self._client.base_url = self._base_url
 
     def close(self) -> None:
         self._client.close()
@@ -98,7 +111,7 @@ class ApiClient:
             "stream": True,
             "messages": messages,
             "tools": tools,
-            "tool_choice": "required" if tools else "none",
+            "tool_choice": "auto" if tools else "none",
         }
 
         last_error: Exception | None = None
@@ -138,7 +151,11 @@ class ApiClient:
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.NetworkError) as exc:
                 last_error = exc
                 if attempt < MAX_429_RETRIES:
-                    on_event({"type": "rate_limited", "retry_after": 1.0 + attempt})
+                    on_event({
+                        "type": "retrying",
+                        "message": "Connection problem, retrying",
+                        "retry_after": 1.0 + attempt,
+                    })
                     time.sleep(1.0 + attempt)
                     continue
                 raise ApiError(None, f"Unable to reach the API: {exc}") from exc
@@ -154,6 +171,10 @@ class ApiClient:
         should_cancel: Callable[[], bool] | None,
     ) -> tuple[str | None, dict | None]:
         """Parse SSE stream, emit events, return (content, usage)."""
+        content_type = (resp.headers.get("content-type") or "").lower()
+        if "application/json" in content_type and "text/event-stream" not in content_type:
+            return self._consume_json(resp, on_event)
+
         content_parts: list[str] = []
         usage: dict | None = None
         pending: dict[int, dict] = {}
@@ -161,53 +182,113 @@ class ApiClient:
         for raw in resp.iter_lines():
             if should_cancel and should_cancel():
                 break
-            if not raw or not raw.startswith("data: "):
+            if not raw:
                 continue
-            data = raw[6:].strip()
+            line = raw.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if not data:
+                continue
             if data == "[DONE]":
                 break
             try:
                 chunk = json.loads(data)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(chunk, dict):
+                continue
             if chunk.get("usage"):
                 usage = chunk["usage"]
-            for choice in chunk.get("choices", []) or []:
+            for choice in chunk.get("choices") or []:
+                if not isinstance(choice, dict):
+                    continue
                 delta = choice.get("delta") or {}
                 if delta.get("content"):
                     on_event({"type": "content", "delta": delta["content"]})
                     content_parts.append(delta["content"])
                 for tc in delta.get("tool_calls") or []:
+                    if not isinstance(tc, dict):
+                        continue
                     index = tc.get("index", 0)
                     entry = pending.setdefault(
                         index,
-                        {"id": tc.get("id"), "name": None, "arguments": ""},
+                        {"id": None, "name": None, "arguments": ""},
                     )
                     if tc.get("id"):
                         entry["id"] = tc["id"]
                     func = tc.get("function") or {}
-                    if func.get("name"):
-                        entry["name"] = func["name"]
+                    name = func.get("name")
+                    if name:
+                        if not entry["name"]:
+                            entry["name"] = name
+                        elif not entry["name"].endswith(name):
+                            entry["name"] += name
                     if func.get("arguments"):
                         entry["arguments"] += func["arguments"]
-                        on_event(
-                            {
-                                "type": "tool_call_arg",
-                                "index": index,
-                                "delta": func["arguments"],
-                            }
-                        )
-                    if tc.get("id") and entry["name"]:
-                        on_event(
-                            {
-                                "type": "tool_call",
-                                "call": {
-                                    "id": entry["id"],
-                                    "name": entry["name"],
-                                    "arguments": entry["arguments"],
-                                },
-                            }
-                        )
-                        pending.pop(index, None)
 
+        cancelled = bool(should_cancel and should_cancel())
+        if not cancelled:
+            base_id = int(time.time() * 1000)
+            for index in sorted(pending):
+                entry = pending[index]
+                if not entry["name"]:
+                    continue
+                call = {
+                    "id": entry["id"] or f"call_{index}_{base_id}",
+                    "name": entry["name"],
+                    "arguments": entry["arguments"],
+                }
+                on_event({"type": "tool_call", "call": call})
+
+        return "".join(content_parts) or None, usage
+
+    def _consume_json(
+        self,
+        resp: httpx.Response,
+        on_event: Callable[[dict], None],
+    ) -> tuple[str | None, dict | None]:
+        """Handle a server that replies with one JSON body instead of SSE."""
+        try:
+            resp.read()
+            data = resp.json()
+        except Exception as exc:
+            raise ApiError(None, f"Invalid JSON response: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ApiError(None, "Unexpected response from the API.")
+        if data.get("error"):
+            err = data["error"]
+            message = err.get("message") if isinstance(err, dict) else str(err)
+            raise ApiError(None, message or "Request failed")
+        content_parts: list[str] = []
+        calls: list[dict] = []
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+        for choice in data.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            message = choice.get("message") or {}
+            text = message.get("content")
+            if isinstance(text, list):
+                text = "".join(
+                    part.get("text", "") for part in text if isinstance(part, dict)
+                )
+            if text:
+                on_event({"type": "content", "delta": str(text)})
+                content_parts.append(str(text))
+            base_id = int(time.time() * 1000)
+            for index, tc in enumerate(message.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                func = tc.get("function") or {}
+                if not func.get("name"):
+                    continue
+                calls.append(
+                    {
+                        "id": tc.get("id") or f"call_{index}_{base_id}",
+                        "name": func["name"],
+                        "arguments": func.get("arguments") or "",
+                    }
+                )
+        for call in calls:
+            on_event({"type": "tool_call", "call": call})
         return "".join(content_parts) or None, usage

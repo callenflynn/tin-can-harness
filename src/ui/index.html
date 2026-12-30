@@ -1,140 +1,382 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cal AI Harness</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
-<link rel="stylesheet" href="css/themes.css">
-<link rel="stylesheet" href="css/main.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';">
+  <title>Cal AI</title>
+  <link rel="stylesheet" href="css/main.css" />
 </head>
 <body>
-<div class="shell">
-  <aside class="sidebar" id="sidebar">
-    <div class="sidebar-inner">
-      <div class="app-name">Cal AI</div>
-      <button class="btn btn-primary" id="btnNewSession" aria-label="New session">New session</button>
-      <div class="project-box">
-        <div class="project-label">Project</div>
-        <div class="project-path" id="projectPath">—</div>
-        <button class="btn btn-text" id="btnProject">Choose folder</button>
+  <div class="ambient-bg"><div class="bg-art-layer" id="bgArtLayer"></div></div>
+
+  <div class="app" id="app">
+    <div class="sidebar-scrim" id="sidebarScrim"></div>
+
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">Cal AI</div>
+
+      <button type="button" class="btn-new-session" id="newSessionBtn">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        New session
+      </button>
+
+      <div class="sidebar-section">
+        <div class="section-label">Project</div>
+        <button type="button" class="project-row" id="chooseFolderBtn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          <span class="project-text" id="projectLabel">Choose folder</span>
+          <span class="git-pill" id="gitBranchPill">main</span>
+        </button>
       </div>
-      <div class="sessions-box">
-        <div class="sessions-title">Sessions</div>
-        <ul class="session-list" id="sessionList"></ul>
+
+      <div class="sidebar-section sessions-section">
+        <div class="section-label">Sessions</div>
+        <div class="session-list" id="sessionList"></div>
       </div>
-      <button class="btn btn-text" id="btnSettings">Settings</button>
-    </div>
-  </aside>
 
-  <main class="main" id="main">
-    <div class="transcript" id="transcript">
-      <div class="empty" id="emptyState">
-        <h1 class="empty-title">No session yet</h1>
-        <p class="empty-hint" id="emptyHint"></p>
-        <div class="empty-actions" id="emptyActions"></div>
+      <div class="sidebar-footer">
+        <button type="button" class="sidebar-action" id="settingsBtn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          Settings
+        </button>
       </div>
-      <div class="messages" id="messages"></div>
-    </div>
+    </aside>
 
-    <div class="composer" id="composer">
-      <textarea id="composeInput" rows="1" spellcheck="false" placeholder="Type a message&hellip;"></textarea>
-      <div class="composer-controls">
-        <div class="mode-pill" id="modePill" role="button" tabindex="0" aria-label="Switch mode">Plan</div>
-        <select class="model-select" id="modelSelect"></select>
-        <button class="btn btn-primary" id="btnSend">Send</button>
-        <button class="btn btn-danger hidden" id="btnStop">Stop</button>
+    <!-- Main Area -->
+    <main class="main">
+      <header class="titlebar" id="titlebar">
+        <div class="titlebar-left">
+          <button type="button" class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle sidebar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <div class="ui-tier-switch" role="group" aria-label="Interface complexity">
+            <button type="button" class="tier-btn active" id="simpleTierBtn">Simple</button>
+            <button type="button" class="tier-btn pro-btn" id="proTierBtn">Pro</button>
+          </div>
+        </div>
+
+        <div class="titlebar-right">
+          <button type="button" class="drawer-toggle-btn" id="drawerToggleBtn" title="Toggle tools drawer">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+            Panel
+          </button>
+          <div class="win-controls" aria-label="Window controls">
+            <button type="button" class="win-btn" id="winMinBtn" aria-label="Minimize">
+              <svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor" stroke-width="1"/></svg>
+            </button>
+            <button type="button" class="win-btn" id="winMaxBtn" aria-label="Maximize">
+              <svg width="10" height="10" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1"/></svg>
+            </button>
+            <button type="button" class="win-btn close" id="winCloseBtn" aria-label="Close">
+              <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <section class="workspace" id="workspace">
+        <!-- 3-step onboarding -->
+        <div class="empty-state" id="emptyState">
+          <div class="empty-heading">
+            <h1>No session yet</h1>
+            <p>Set up below in seconds. Switch to <strong>Pro</strong> for diffs, tools, and details.</p>
+          </div>
+
+          <div class="setup-card glass">
+            <button type="button" class="setup-step" id="stepFolder">
+              <span class="step-num" id="stepFolderNum">1</span>
+              <span class="step-info">
+                <div class="step-title">Pick your project folder</div>
+                <div class="step-desc" id="stepFolderDesc">So Cal AI can read and edit your files safely.</div>
+              </span>
+              <span class="step-action" id="stepFolderAct">Choose</span>
+            </button>
+
+            <button type="button" class="setup-step" id="stepModel">
+              <span class="step-num" id="stepModelNum">2</span>
+              <span class="step-info">
+                <div class="step-title">Select your AI provider</div>
+                <div class="step-desc" id="stepModelDesc">CAL AI, Local, or Other (OpenAI, Anthropic, z.ai, Kimi / Moonshot, OpenRouter, Custom).</div>
+              </span>
+              <span class="step-action" id="stepModelAct">Pick AI</span>
+            </button>
+
+            <button type="button" class="setup-step" id="stepPrompt">
+              <span class="step-num">3</span>
+              <span class="step-info">
+                <div class="step-title">Say what you want built or fixed</div>
+                <div class="step-desc">Plain English works. Type / for commands.</div>
+              </span>
+              <span class="step-action">Start</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="messages" id="messages"></div>
+      </section>
+
+      <div class="composer-wrap">
+        <div class="starter-chips" id="starterChips">
+          <button type="button" class="chip" data-prompt="Explain how this project is organized in plain English.">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            Explain project
+          </button>
+          <button type="button" class="chip" data-prompt="Plan a new feature step by step before touching any files.">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            Plan a feature
+          </button>
+          <button type="button" class="chip" data-prompt="Find and fix the error causing the build to fail.">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v-9"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="m8 2 1.88 1.88M14.12 3.88 16 2"/></svg>
+            Fix a bug
+          </button>
+          <button type="button" class="chip" data-prompt="Write tests for my latest changes.">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v7.31M14 9.3V2M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/></svg>
+            Write tests
+          </button>
+        </div>
+
+        <div class="attachments-row" id="attachmentsRow"></div>
+
+        <div class="composer-shell">
+          <div class="slash-menu glass" id="slashMenu">
+            <button type="button" class="slash-item" data-cmd="/plan "><span class="slash-cmd">/plan</span><span>Outline changes before editing</span></button>
+            <button type="button" class="slash-item" data-cmd="/diff "><span class="slash-cmd">/diff</span><span>Show uncommitted edits</span></button>
+            <button type="button" class="slash-item" data-cmd="/test "><span class="slash-cmd">/test</span><span>Run tests &amp; report failures</span></button>
+            <button type="button" class="slash-item" data-cmd="/review "><span class="slash-cmd">/review</span><span>Review code for bugs</span></button>
+            <button type="button" class="slash-item" data-cmd="/undo "><span class="slash-cmd">/undo</span><span>Revert the last AI edit</span></button>
+            <button type="button" class="slash-item" data-cmd="/compact "><span class="slash-cmd">/compact</span><span>Summarize context window</span></button>
+            <button type="button" class="slash-item" data-cmd="/mcp "><span class="slash-cmd">/mcp</span><span>Inspect connected tools</span></button>
+          </div>
+          <div class="composer glass" id="composerBox">
+          <textarea id="promptInput" rows="2" placeholder="Type a message… (/ for commands)"></textarea>
+          <div class="composer-toolbar">
+            <div class="toolbar-left">
+              <button type="button" class="mode-pill" id="modeToggleBtn" title="Switch Plan / Build mode">
+                <span class="mode-dot"></span>
+                <span id="modeLabel">Plan</span>
+              </button>
+              <div class="approval-wrap">
+                <button type="button" class="perm-pill" id="permBtn" title="Approval policy">
+                  <span id="permDot" class="mode-dot" style="background:#6ee7b7;"></span>
+                  <span id="permLabel">Smart</span>
+                </button>
+                <div class="approval-menu glass" id="approvalMenu" role="menu">
+                  <button type="button" class="approval-opt" data-approval="Manual">
+                    <span class="approval-opt-title">Manual <span class="risk-badge risk-med">Strict</span></span>
+                    <span class="approval-opt-desc">Ask for your approval before every command or file edit.</span>
+                  </button>
+                  <button type="button" class="approval-opt active" data-approval="Smart">
+                    <span class="approval-opt-title">Smart <span class="risk-badge risk-low">Risk-aware</span></span>
+                    <span class="approval-opt-desc">Auto-runs safe actions; pauses and weighs risk for destructive commands.</span>
+                  </button>
+                  <button type="button" class="approval-opt" data-approval="Auto">
+                    <span class="approval-opt-title">Auto-approve <span class="risk-badge risk-high">Full</span></span>
+                    <span class="approval-opt-desc">Runs all commands and edits without pausing.</span>
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="persist-pill" id="persistBtn" title="Keep running nonstop until the task is complete">
+                <span aria-hidden="true">∞</span>
+                <span>Persistent</span>
+              </button>
+              <div class="model-picker" id="modelPicker">
+                <button type="button" class="model-picker-btn" id="modelPickerBtn" aria-haspopup="listbox" aria-expanded="false" title="Select a model">
+                  <span class="model-picker-label" id="modelPickerLabel">Select AI provider</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <div class="model-menu glass" id="modelMenu" role="listbox" aria-label="Models"></div>
+              </div>
+            </div>
+            <button type="button" class="btn-send" id="sendBtn">
+              Send
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+          </div>
+          </div>
+        </div>
+
+        <div class="composer-hint">Enter sends · Shift+Enter new line · / commands · Esc stops</div>
       </div>
-      <div class="composer-hint">Enter sends &middot; Shift+Enter new line &middot; Esc stops</div>
-    </div>
-  </main>
 
-  <aside class="panel" id="panel" hidden>
-    <div class="panel-bar">
-      <div class="panel-title" id="panelTitle">Preview</div>
-      <button class="btn btn-text" id="btnClosePanel">Close</button>
-    </div>
-    <div class="panel-content" id="panelContent"></div>
-  </aside>
+      <footer class="statusbar">
+        <div class="status-group">
+          <span class="status-item">model: <span class="status-val" id="statusModel">—</span></span>
+          <span class="status-item">mode: <span class="status-val" id="statusMode">Plan</span></span>
+          <span class="status-item">approval: <span class="status-val" id="statusApproval">Smart</span></span>
+          <span class="status-item" id="statusLoopWrap" style="display:none;">loop: <span class="status-val" style="color:var(--accent-text);">∞ nonstop</span></span>
+          <span class="status-item pro-only">ctx: <span class="ctx-bar"><span class="ctx-fill" id="ctxFill"></span></span> <span class="status-val" id="statusCtx">0%</span></span>
+          <span class="status-item">tokens: <span class="status-val" id="statusTokens">unknown</span></span>
+        </div>
+        <div class="status-group">
+          <span class="status-item pro-only" id="statusCost">$0.00</span>
+          <span class="status-item"><span class="status-dot" id="statusDot"></span><span class="status-val" id="statusConn">offline</span></span>
+        </div>
+      </footer>
+    </main>
 
-  <div class="status" id="status">
-    <span class="status-item" id="statusModel">model: —</span>
-    <span class="status-item" id="statusMode">mode: —</span>
-    <span class="status-item" id="statusTokens">tokens: —</span>
-    <span class="status-item" id="statusConnection">offline</span>
+    <!-- Collapsible Right Inspector Drawer -->
+    <aside class="inspector" id="inspector">
+      <div class="inspector-tabs">
+        <button type="button" class="ins-tab active" data-tab="files">Files</button>
+        <button type="button" class="ins-tab" data-tab="diff">Diff</button>
+        <button type="button" class="ins-tab" data-tab="mcp">MCP</button>
+        <button type="button" class="ins-tab" data-tab="agents">Agents</button>
+      </div>
+      <div class="inspector-body" id="inspectorBody"></div>
+    </aside>
   </div>
-</div>
 
-<!-- Modals -->
-<div class="modal hidden" id="modalKey">
-  <div class="modal-panel">
-    <h2 class="modal-title">API key</h2>
-    <p class="modal-hint">Enter your API key for <span id="keyBaseUrl"></span>. It is verified with <code>/models</code> and stored in your OS keyring.</p>
-    <label class="field"><span class="field-label">API key</span><input type="password" id="keyInput" class="input"></label>
-    <div class="keyring-note" id="keyringNote"></div>
-    <div class="modal-actions">
-      <button class="btn" id="btnKeyCancel">Cancel</button>
-      <button class="btn btn-primary" id="btnKeySave">Save key</button>
+  <!-- Select Your AI Provider Modal -->
+  <div class="modal-backdrop" id="providerModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="providerModalTitle">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" class="modal-back" id="providerBackBtn" style="display:none;" aria-label="Back">← Back</button>
+          <div class="modal-title" id="providerModalTitle">Select your AI provider</div>
+        </div>
+        <button type="button" class="modal-close" data-close="providerModal" aria-label="Close">×</button>
+      </div>
+
+      <!-- View 1: Primary Providers -->
+      <div id="providerMainView">
+        <button type="button" class="option-card" data-pick-primary="cal-ai">
+          <div><strong>CAL AI</strong><span>Managed OpenAI-compatible endpoint at ai.callen.page.</span></div>
+          <span class="provider-tag">Default</span>
+        </button>
+        <button type="button" class="option-card" data-pick-primary="local/ollama">
+          <div><strong>Local</strong><span>Free &amp; private on your machine (Ollama at localhost:11434).</span></div>
+          <span class="provider-arrow">›</span>
+        </button>
+        <button type="button" class="option-card" id="openOtherProvidersBtn">
+          <div><strong>Other</strong><span>OpenAI, Anthropic, z.ai, Kimi / Moonshot, OpenRouter, Custom.</span></div>
+          <span class="provider-arrow">›</span>
+        </button>
+      </div>
+
+      <!-- View 2: Other Providers -->
+      <div id="providerOtherView" style="display:none;">
+        <button type="button" class="option-card" data-other="openai">
+          <div><strong>OpenAI</strong><span>GPT models via API key</span></div>
+          <span class="provider-arrow">›</span>
+        </button>
+        <button type="button" class="option-card" data-other="anthropic">
+          <div><strong>Anthropic</strong><span>Claude models via API key</span></div>
+          <span class="provider-arrow">›</span>
+        </button>
+        <button type="button" class="option-card" data-other="zai">
+          <div><strong>z.ai API key</strong><span>GLM models via z.ai</span></div>
+          <span class="provider-arrow">›</span>
+        </button>
+        <button type="button" class="option-card" data-other="kimi">
+          <div><strong>Kimi / Moonshot API key</strong><span>Kimi models via Moonshot AI</span></div>
+          <span class="provider-arrow">›</span>
+        </button>
+        <button type="button" class="option-card" data-other="openrouter">
+          <div><strong>OpenRouter API key</strong><span>Access hundreds of models with one key</span></div>
+          <span class="provider-arrow">›</span>
+        </button>
+        <button type="button" class="option-card" data-other="custom">
+          <div><strong>Custom</strong><span>Any OpenAI-compatible base URL &amp; model</span></div>
+          <span class="provider-arrow">›</span>
+        </button>
+      </div>
+
+      <!-- View 3: API Key / Custom Config -->
+      <form id="providerConfigForm" style="display:none;">
+        <div id="providerCustomFields">
+          <label class="field-label" for="customBaseUrl">Base URL</label>
+          <input class="modal-input" id="customBaseUrl" type="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false" />
+          <div id="providerModelField" style="display:none;">
+            <label class="field-label" for="customModelName">Model name (optional)</label>
+            <input class="modal-input" id="customModelName" type="text" placeholder="my-model-name" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+        <label class="field-label" for="providerApiKey" id="providerKeyLabel">API key</label>
+        <input class="modal-input" id="providerApiKey" type="password" placeholder="sk-..." autocomplete="off" />
+        <div class="keyring-note" id="providerNote"></div>
+        <button type="submit" class="modal-submit" id="providerSaveBtn">Connect provider</button>
+        <p class="modal-error" id="providerError" style="display:none;"></p>
+      </form>
     </div>
-    <p class="modal-error hidden" id="keyError"></p>
   </div>
-</div>
 
-<div class="modal hidden" id="modalFolder">
-  <div class="modal-panel">
-    <h2 class="modal-title">Project folder</h2>
-    <p class="modal-hint">Choose the folder the agent may read and write.</p>
-    <label class="field"><span class="field-label">Folder</span><div class="input input-static" id="folderPathDisplay">—</div></label>
-    <div class="modal-actions">
-      <button class="btn btn-text" id="btnFolderBrowse">Browse&hellip;</button>
-      <button class="btn" id="btnFolderCancel">Cancel</button>
-      <button class="btn btn-primary" id="btnFolderSave">Choose this folder</button>
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+      <div class="modal-header">
+        <div class="modal-title" id="settingsModalTitle">Settings</div>
+        <button type="button" class="modal-close" data-close="settingsModal" aria-label="Close">×</button>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Provider</span>
+        <button type="button" class="mode-pill" id="toggleConnBtn">Connect…</button>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Endpoint</span>
+        <span class="inspector-note" id="settingsEndpoint" style="font-family:var(--mono);font-size:11px;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</span>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Approval mode</span>
+        <div class="segmented" id="settingsApprovalOptions" role="group" aria-label="Approval mode">
+          <button type="button" class="seg-btn" data-settings-approval="Manual" title="Ask before every write and command">Manual</button>
+          <button type="button" class="seg-btn" data-settings-approval="Smart" title="Pause only for risky commands and credential reads">Smart</button>
+          <button type="button" class="seg-btn" data-settings-approval="Auto" title="Run all tools without asking">Auto</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Persistent mode (∞ nonstop)</span>
+        <button type="button" class="toggle-switch" id="settingsPersistSwitch" aria-label="Toggle persistent mode"></button>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Pro mode &amp; tools panel</span>
+        <button type="button" class="toggle-switch" id="settingsProSwitch" aria-label="Toggle Pro mode"></button>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Background art</span>
+        <div class="bg-art-actions">
+          <input type="file" id="bgArtInput" accept="image/*" style="display:none;" />
+          <button type="button" class="btn-ghost-sm" id="uploadBgArtBtn">Upload image</button>
+          <button type="button" class="btn-ghost-sm danger" id="clearBgArtBtn" style="display:none;">Remove</button>
+        </div>
+      </div>
+      <div class="setting-row" id="bgArtOpacityRow" style="display:none;">
+        <span style="color:var(--text-secondary)">Art opacity</span>
+        <input type="range" id="bgArtOpacityRange" min="10" max="100" value="45" style="width:120px;accent-color:var(--accent);cursor:pointer;" aria-label="Background art opacity" />
+      </div>
+      <div class="setting-row" id="bgArtBlurRow" style="display:none;">
+        <span style="color:var(--text-secondary)">Art blur</span>
+        <input type="range" id="bgArtBlurRange" min="0" max="24" value="0" style="width:120px;accent-color:var(--accent);cursor:pointer;" aria-label="Background art blur" />
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Privacy glass blur</span>
+        <input type="range" id="glassBlurRange" min="8" max="44" value="28" style="width:120px;accent-color:var(--accent);cursor:pointer;" aria-label="Privacy glass blur" />
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Privacy tint</span>
+        <input type="range" id="glassTintRange" min="25" max="80" value="52" style="width:120px;accent-color:var(--accent);cursor:pointer;" aria-label="Privacy glass tint" />
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Theme</span>
+        <div class="theme-swatches" role="group" aria-label="Theme selection">
+          <button type="button" class="theme-btn active" data-theme-pick="ember">
+            <span class="swatch-dot" style="background:#ff4500;"></span>
+            Ember
+          </button>
+          <button type="button" class="theme-btn" data-theme-pick="phthalo">
+            <span class="swatch-dot" style="background:linear-gradient(135deg,#123524 45%,#d4af37 100%);border:1px solid #8ce5c3;"></span>
+            Phthalo Green
+          </button>
+        </div>
+      </div>
     </div>
-    <p class="modal-error hidden" id="folderError"></p>
   </div>
-</div>
 
-<div class="modal hidden" id="modalApproval">
-  <div class="modal-panel approval-panel">
-    <h2 class="modal-title" id="approvalTitle">Approve tool call</h2>
-    <div class="approval-kind" id="approvalKind"></div>
-    <div class="approval-target" id="approvalTarget"></div>
-    <div class="approval-warning hidden" id="approvalWarning">This command is <strong>not sandboxed</strong>. It can read, modify, or delete files on your computer.</div>
-    <pre class="approval-diff" id="approvalDiff"></pre>
-    <div class="modal-actions">
-      <button class="btn" id="btnApprovalDeny">Deny</button>
-      <button class="btn btn-primary" id="btnApprovalAllow">Allow</button>
-    </div>
-    <p class="modal-error hidden" id="approvalError"></p>
-  </div>
-</div>
+  <div class="toast" id="toast"></div>
 
-<div class="modal hidden" id="modalSettings">
-  <div class="modal-panel">
-    <h2 class="modal-title">Settings</h2>
-    <label class="field"><span class="field-label">Base URL</span><input type="url" id="setBaseUrl" class="input"></label>
-    <label class="field"><span class="field-label">Theme</span><select id="setTheme" class="input"><option>System</option><option>Dark</option><option>Light</option><option>Beige</option><option>GitHub Dark</option></select></label>
-    <label class="field"><span class="field-label">Mode</span><select id="setMode" class="input"><option>Plan</option><option>Act</option></select></label>
-    <label class="field"><span class="field-label">Model</span><select id="setModel" class="input"></select></label>
-    <p class="modal-hint">Plan: read-only tools only. Act: all tools; writes and commands need your approval.</p>
-    <div class="modal-actions">
-      <button class="btn" id="btnSettingsCancel">Cancel</button>
-      <button class="btn btn-primary" id="btnSettingsSave">Save</button>
-    </div>
-    <p class="modal-error hidden" id="settingsError"></p>
-  </div>
-</div>
-
-<div class="modal hidden" id="modalError">
-  <div class="modal-panel">
-    <h2 class="modal-title">Error</h2>
-    <p id="errorMessage"></p>
-    <div class="modal-actions"><button class="btn btn-primary" id="btnErrorOk">OK</button></div>
-  </div>
-</div>
-
-<script src="vendor/dompurify.min.js"></script>
-<script src="vendor/marked.min.js"></script>
-<script src="js/app.js"></script>
+  <script src="vendor/dompurify.min.js"></script>
+  <script src="vendor/marked.min.js"></script>
+  <script src="js/app.js"></script>
 </body>
 </html>

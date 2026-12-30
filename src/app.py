@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 import threading
 
@@ -16,30 +20,102 @@ from store import KEYRING_KEY, KEYRING_SERVICE, Store, data_dir
 UI_DIR = Path(__file__).resolve().parent / "ui"
 INDEX_HTML = UI_DIR / "index.html"
 
+MAX_LISTED_FILES = 300
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".idea", ".vscode"}
+
+
+def _clear_web_cache() -> None:
+    """Remove QtWebEngine's HTTP cache so changed UI files load on every start."""
+    cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    names = {"app.py"}
+    try:
+        name = Path(sys.argv[0]).name
+        if name:
+            names.add(name)
+    except Exception:
+        pass
+    for name in names:
+        base = cache_root / name / "QtWebEngine" / "pywebview"
+        for sub in ("Cache", "Code Cache"):
+            target = base / sub
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+
+
+def _qt_window_actions():
+    """Build a QObject that runs window actions on the Qt GUI thread."""
+    try:
+        from PyQt6.QtCore import QObject, pyqtSignal
+    except Exception:
+        return None
+
+    class WindowActions(QObject):
+        startMove = pyqtSignal()
+        toggleMax = pyqtSignal()
+
+        def __init__(self):
+            super().__init__()
+            self.window = None
+            self.startMove.connect(self._on_start_move)
+            self.toggleMax.connect(self._on_toggle_max)
+
+        def _native(self):
+            win = self.window
+            return getattr(win, "native", None) if win is not None else None
+
+        def _on_start_move(self):
+            native = self._native()
+            if native is None:
+                return
+            handle = native.windowHandle()
+            if handle is not None:
+                handle.startSystemMove()
+
+        def _on_toggle_max(self):
+            native = self._native()
+            if native is None:
+                return
+            if native.isMaximized():
+                native.showNormal()
+            else:
+                native.showMaximized()
+
+    return WindowActions()
+
 
 class Bridge:
-    def __init__(self, window, store=None, api=None):
+    def __init__(self, window, store=None, api=None, window_actions=None):
         self.window = window
         self.store = store or Store(data_dir())
         self.api = api or ApiClient()
+        self.window_actions = window_actions
         self.settings = dict(self.store._settings)
         self.api_key = None
         self.keyring_available = None  # None = not probed yet
         self.keyring_message = None
+        self.connected = False
+        self.provider = self.settings.get("provider") or ""
         self.project_folder = self.settings.get("project_folder") or ""
         self.model = self.settings.get("model") or ""
         self.mode = self.settings.get("mode") or "Plan"
-        self.theme = self.settings.get("theme") or "system"
+        if self.mode not in ("Plan", "Act"):
+            self.mode = "Plan"
+        self.approval = self.settings.get("approval") or "Smart"
+        if self.approval not in ("Manual", "Smart", "Auto"):
+            self.approval = "Smart"
+        self.persistent = bool(self.settings.get("persistent"))
+        self.theme = self.settings.get("theme") or "ember"
         self.base_url = self.settings.get("base_url") or DEFAULT_BASE_URL
         self.api.base_url = self.base_url
 
         self.agent_thread = None
         self.agent = None
         self.current_session_id = None
-        self._pending_models = None
+        self._pending_models = []
         self._first_run_banner_shown = False
 
         self._probe_keyring()
+        self._restore_connection()
 
     # ---------- keyring ----------
 
@@ -72,76 +148,228 @@ class Bridge:
             )
             return False
 
+    def _clear_key_from_keyring(self):
+        if not self.keyring_available:
+            return
+        try:
+            keyring.delete_password(KEYRING_SERVICE, KEYRING_KEY)
+        except Exception:
+            pass
+
+    def _restore_connection(self):
+        saved = self._load_key_from_keyring()
+        if saved:
+            self.api_key = saved
+            self.api.api_key = saved
+            self.connected = True
+        elif self.provider in ("local/ollama", "custom") and self.settings.get("connected"):
+            # Keyless local/custom endpoints have nothing to read from the keyring.
+            self.connected = True
+
     # ---------- state ----------
 
     def get_state(self):
+        models = self._pending_models or ([self.model] if self.model else [])
         return {
-            "has_key": bool(self.api_key),
+            "has_key": self.connected,
             "keyring_available": self.keyring_available,
             "keyring_message": self.keyring_message,
-            "needs_key": not bool(self.api_key),
+            "needs_key": not self.connected,
             "needs_folder": not bool(self.project_folder),
             "base_url": self.base_url,
+            "provider": self.provider,
             "theme": self.theme,
             "mode": self.mode,
+            "approval": self.approval,
+            "persistent": self.persistent,
+            "onboarding_done": bool(self.store.get("onboarding_done"))
+            or self.store.has_successful_reply(),
             "model": self.model,
             "project_folder": self.project_folder,
             "sessions": self.store.list_sessions(),
-            "models": self._pending_models or [],
+            "models": models,
             "current_session": self.current_session_id,
         }
 
-    def set_api_key(self, key):
-        self.api.api_key = key
+    def connect_provider(self, provider, base_url, key="", model=None):
+        base_url = (base_url or "").strip().rstrip("/")
+        key = (key or "").strip()
+        model = (model or "").strip()
+        if not base_url:
+            return {"ok": False, "error": "Base URL is required."}
+        if provider not in ("local/ollama", "custom") and not key:
+            return {"ok": False, "error": "API key is required."}
+
+        previous_base = self.api.base_url
+        self.api.base_url = base_url
         models, error = self.api.verify_key(key)
         if error:
-            self.api.api_key = None
+            self.api.base_url = previous_base
+            self.api.api_key = self.api_key
             return {"ok": False, "error": error}
-        self.api_key = key
-        self.base_url = self.api.base_url
-        self.settings["base_url"] = self.base_url
-        self.store.set("base_url", self.base_url)
-        self._pending_models = models
-        if not self.model:
-            self.model = models[0]
-            self.settings["model"] = self.model
-            self.store.set("model", self.model)
-        stored = self._save_key_to_keyring(key)
-        if not stored and self.keyring_available is False:
-            pass  # message already set
-        return {"ok": True, "models": models, "keyring_available": self.keyring_available, "keyring_message": self.keyring_message}
 
-    def set_base_url(self, base_url):
-        self.base_url = base_url.rstrip("/")
-        self.api.base_url = self.base_url
-        self.settings["base_url"] = self.base_url
-        self.store.set("base_url", self.base_url)
+        self.base_url = base_url
+        self.provider = provider or "custom"
+        self.api_key = key
+        self.api.api_key = key
+        self.api.base_url = base_url
+        self.connected = True
+        self._pending_models = list(models)
+        if model:
+            if model not in self._pending_models:
+                self._pending_models.append(model)
+            self.model = model
+        elif self.model in self._pending_models:
+            pass
+        else:
+            self.model = self._pending_models[0] if self._pending_models else ""
+
+        for name, value in (
+            ("base_url", self.base_url),
+            ("provider", self.provider),
+            ("model", self.model),
+            ("connected", True),
+        ):
+            self.settings[name] = value
+            self.store.set(name, value)
+
+        if key:
+            self._save_key_to_keyring(key)
+        else:
+            self._clear_key_from_keyring()
+
+        return {
+            "ok": True,
+            "models": self._pending_models,
+            "model": self.model,
+            "provider": self.provider,
+            "base_url": self.base_url,
+            "keyring_available": self.keyring_available,
+            "keyring_message": self.keyring_message,
+        }
 
     def set_project_folder(self, path):
-        self.project_folder = path
-        self.settings["project_folder"] = path
-        self.store.set("project_folder", path)
+        self.project_folder = path or ""
+        self.settings["project_folder"] = self.project_folder
+        self.store.set("project_folder", self.project_folder)
+        return {"ok": True, "folder": self.project_folder, "branch": self.get_git_branch()}
 
     def select_folder(self):
         try:
-            folders = self.window.create_file_dialog(webview.FOLDER_DIALOG, directory=self.project_folder or str(Path.home()))
+            folders = self.window.create_file_dialog(
+                webview.FileDialog.FOLDER,
+                directory=self.project_folder or str(Path.home()),
+            )
         except Exception:
-            folders = None
+            try:
+                folders = self.window.create_file_dialog(
+                    webview.FOLDER_DIALOG,
+                    directory=self.project_folder or str(Path.home()),
+                )
+            except Exception:
+                folders = None
         if not folders:
             return None
         return folders[0]
 
     def save_settings(self, settings):
-        for key in ("theme", "mode", "model", "base_url"):
-            if key in settings:
+        for key in ("theme", "mode", "model", "approval", "persistent"):
+            if key in settings and settings[key] is not None:
                 self.settings[key] = settings[key]
                 self.store.set(key, settings[key])
-        self.theme = self.settings["theme"]
-        self.mode = self.settings["mode"]
-        self.model = self.settings["model"]
-        self.base_url = self.settings["base_url"]
-        self.api.base_url = self.base_url
+        self.theme = self.settings.get("theme") or self.theme
+        mode = self.settings.get("mode") or self.mode
+        if mode in ("Plan", "Act"):
+            self.mode = mode
+        self.model = self.settings.get("model") or self.model
+        if "model" in settings and self.current_session_id:
+            try:
+                self.store.set_session_model(self.current_session_id, self.model)
+            except Exception:
+                pass
+        approval = self.settings.get("approval") or self.approval
+        if approval in ("Manual", "Smart", "Auto"):
+            self.approval = approval
+        self.persistent = bool(self.settings.get("persistent"))
+        self.store.set("mode", self.mode)
         return {"ok": True}
+
+    def get_git_branch(self, path=None):
+        folder = path or self.project_folder
+        if not folder or not os.path.isdir(folder):
+            return ""
+        try:
+            done = subprocess.run(
+                ["git", "-C", folder, "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+        except Exception:
+            return ""
+        return done.stdout.strip() if done.returncode == 0 else ""
+
+    # ---------- project inspection ----------
+
+    def list_project_files(self):
+        folder = self.project_folder
+        if not folder or not os.path.isdir(folder):
+            return []
+        flags = {}
+        try:
+            done = subprocess.run(
+                ["git", "-C", folder, "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+            if done.returncode == 0:
+                for line in done.stdout.splitlines():
+                    if len(line) < 4:
+                        continue
+                    code, rel = line[:2], line[3:].strip()
+                    if " -> " in rel:
+                        rel = rel.split(" -> ", 1)[1]
+                    rel = rel.strip('"')
+                    flags[rel] = "add" if ("?" in code or "A" in code) else "mod"
+        except Exception:
+            pass
+        base = os.path.realpath(folder)
+        files = []
+        for root, dirs, names in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+            for name in sorted(names):
+                if name.startswith(".") and name not in (".gitignore", ".env.example"):
+                    continue
+                rel = os.path.relpath(os.path.join(root, name), base).replace(os.sep, "/")
+                files.append({"name": rel, "flag": flags.get(rel, "")})
+        files.sort(key=lambda f: (f["flag"] == "", f["name"]))
+        return files[:MAX_LISTED_FILES]
+
+    def get_diff(self):
+        folder = self.project_folder
+        if not folder or not os.path.isdir(folder):
+            return {"ok": False, "error": "No project folder selected."}
+        try:
+            done = subprocess.run(
+                ["git", "-C", folder, "diff", "--no-color"],
+                capture_output=True,
+                text=True,
+                timeout=9,
+            )
+            if done.returncode != 0:
+                lines = (done.stderr or "").strip().splitlines()
+                return {"ok": False, "error": lines[0] if lines else "Not a git repository."}
+            status = subprocess.run(
+                ["git", "-C", folder, "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+            count = len([l for l in (status.stdout or "").splitlines() if l.strip()])
+            return {"ok": True, "diff": done.stdout[:80000], "files": count}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     # ---------- sessions ----------
 
@@ -156,17 +384,28 @@ class Bridge:
         return sid
 
     def open_session(self, sid):
+        if self.agent_thread and self.agent_thread.is_alive():
+            self.stop()
         self.current_session_id = sid
         session = self.store.get_session(sid)
         if session:
-            self.mode = session.get("mode", self.mode)
-            self.model = session.get("model", self.model)
-            self.settings["mode"] = self.mode
-            self.settings["model"] = self.model
-            self.store.set("mode", self.mode)
-            self.store.set("model", self.model)
+            mode = session.get("mode", self.mode)
+            if mode in ("Plan", "Act"):
+                self.mode = mode
+                self.settings["mode"] = mode
+                self.store.set("mode", mode)
+            model = session.get("model") or self.model
+            self.model = model
+            self.settings["model"] = model
+            self.store.set("model", model)
         messages = self.store.get_messages(sid) if sid else []
         return {"session": session, "messages": messages}
+
+    def clear_session(self):
+        if self.agent_thread and self.agent_thread.is_alive():
+            self.stop()
+        self.current_session_id = None
+        return {"ok": True}
 
     def rename_session(self, sid, name):
         self.store.rename_session(sid, name)
@@ -181,18 +420,20 @@ class Bridge:
     # ---------- chat ----------
 
     def send_message(self, text):
-        if not self.api_key:
-            return {"ok": False, "error": "No API key."}
+        if not self.connected:
+            return {"ok": False, "error": "Connect an AI provider first."}
         if not self.project_folder:
-            return {"ok": False, "error": "No project folder."}
+            return {"ok": False, "error": "Choose a project folder first."}
         if self.agent_thread and self.agent_thread.is_alive():
             return {"ok": False, "error": "Already running."}
 
         sid = self.current_session_id
         if not sid:
-            sid = self.new_session()
+            first_line = (text or "").strip().splitlines()[0] if (text or "").strip() else "Session"
+            sid = self.new_session(first_line[:40] or "Session")
 
         self.api.api_key = self.api_key
+        self.api.base_url = self.base_url
         self.agent = Agent(
             api=self.api,
             project_folder=self.project_folder,
@@ -201,53 +442,104 @@ class Bridge:
             store=self.store,
             session_id=sid,
             emit=lambda event: self._emit_event(event),
+            approval=self.approval,
+            persistent=self.persistent,
         )
         self.agent_thread = threading.Thread(target=self.agent.run, args=(text,), daemon=True)
         self.agent_thread.start()
         return {"ok": True, "session": sid}
 
     def approve(self, call_id, allowed):
+        accepted = False
         if self.agent:
-            self.agent.approve(call_id, allowed)
-        return {"ok": True}
+            try:
+                accepted = bool(self.agent.approve(call_id, bool(allowed)))
+            except Exception:
+                accepted = False
+        return {"ok": accepted}
 
     def stop(self):
         if self.agent:
-            self.agent.stop()
-            if self.agent_thread and self.agent_thread.is_alive():
-                self.agent_thread.join(timeout=5.0)
+            try:
+                self.agent.stop()
+            except Exception:
+                pass
+        thread = self.agent_thread
+        if (
+            thread
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=3.0)
         return {"ok": True}
 
     def _emit_event(self, event):
-        self.window.evaluate_js(f"window.__calOnEvent && window.__calOnEvent({json.dumps(event)})")
+        try:
+            payload = json.dumps(event)
+            self.window.evaluate_js(f"window.__calOnEvent && window.__calOnEvent({payload})")
+        except Exception:
+            pass
 
     def fetch_models(self):
+        if not self.connected:
+            return {"ok": False, "error": "Not connected."}
         try:
             models = self.api.fetch_models()
             self._pending_models = models
-            self.settings["model"] = self.model or (models[0] if models else "")
-            self.store.set("model", self.settings["model"])
-            return {"ok": True, "models": models}
+            if not self.model and models:
+                self.model = models[0]
+                self.settings["model"] = self.model
+                self.store.set("model", self.model)
+            return {"ok": True, "models": models, "model": self.model}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    # ---------- window controls ----------
+
+    def window_minimize(self):
+        try:
+            self.window.minimize()
+        except Exception:
+            pass
+        return {"ok": True}
+
+    def window_toggle_maximize(self):
+        if self.window_actions is not None and self.window_actions.window is not None:
+            self.window_actions.toggleMax.emit()
+        return {"ok": True}
+
+    def window_start_move(self):
+        if self.window_actions is not None and self.window_actions.window is not None:
+            self.window_actions.startMove.emit()
+        return {"ok": True}
+
+    def window_close(self):
+        try:
+            self.window.destroy()
+        except Exception:
+            pass
+        return {"ok": True}
+
 
 def main():
-    bridge = Bridge(None)
+    _clear_web_cache()
+    window_actions = _qt_window_actions()
+    bridge = Bridge(None, window_actions=window_actions)
     window = webview.create_window(
-        "Cal AI Harness",
+        "Cal AI",
         str(INDEX_HTML),
         js_api=bridge,
         width=1200,
         height=800,
         min_size=(900, 600),
+        frameless=True,
+        easy_drag=False,
+        background_color="#09090b",
+        text_select=True,
     )
     bridge.window = window
-
-    def on_loaded():
-        window.evaluate_js("window.__calReady && window.__calReady()")
-
-    window.events.loaded += on_loaded
+    if window_actions is not None:
+        window_actions.window = window
 
     def on_closed():
         bridge.stop()

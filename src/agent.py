@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from typing import Callable
 
@@ -23,9 +24,34 @@ from tools import (
 )
 
 MAX_STEPS = 25
+PERSISTENT_MAX_STEPS = 200
 
 READ_ONLY_TOOLS = ["list_dir", "read_file", "search"]
 WRITE_TOOLS = ["write_file", "edit_file", "run_command"]
+
+DESTRUCTIVE_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:rm|rmdir|shred|dd|mkfs|fdisk|parted)\b"
+    r"|\b(?:git\s+(?:reset|clean|push|checkout\s+--|branch\s+-D)|drop\s+(?:table|database)"
+    r"|truncate|pkill|killall|chmod|chown|mv|uninstall|shutdown|reboot)\b"
+    r"|(?<![0-9])>(?![>&])|\bcurl\b[^|]*\|\s*(?:sh|bash)\b|\bwget\b[^|]*\|\s*(?:sh|bash)\b",
+    re.IGNORECASE,
+)
+
+
+def assess_risk(name: str, args: dict, credential_path: str | None = None) -> tuple[str, str]:
+    """Return (risk level, plain-English reason) for a tool call."""
+    if name == "run_command":
+        command = str(args.get("command", ""))
+        if DESTRUCTIVE_RE.search(command):
+            return "HIGH", "Destructive or system-changing command. It runs in your project folder without a sandbox."
+        return "LOW", "Shell command inside the project folder (not sandboxed)."
+    if name == "write_file":
+        return "MED", f"Create or overwrite {args.get('path', 'a file')}."
+    if name == "edit_file":
+        return "MED", f"Edit {args.get('path', 'a file')}."
+    if name == "read_file" and credential_path:
+        return "MED", f"{credential_path} may contain credentials."
+    return "LOW", f"Run {name}."
 
 TOOL_SPECS = [
     {
@@ -176,6 +202,8 @@ class Agent:
         store=None,
         session_id: str | None = None,
         emit: Callable[[dict], None] | None = None,
+        approval: str = "Smart",
+        persistent: bool = False,
     ):
         self.api = api
         self.project_folder = project_folder
@@ -184,6 +212,8 @@ class Agent:
         self.store = store
         self.session_id = session_id
         self.emit = emit or (lambda event: None)
+        self.approval = approval if approval in ("Manual", "Smart", "Auto") else "Smart"
+        self.persistent = bool(persistent)
         self._stop = threading.Event()
         self._approve = threading.Event()
         self._approve_allowed = False
@@ -198,6 +228,10 @@ class Agent:
         with self._lock:
             if self._current_command:
                 self._current_command.kill()
+        try:
+            self.api.cancel()
+        except Exception:
+            pass
 
     def _available_tools(self) -> list[dict]:
         if self.mode == "Plan":
@@ -217,32 +251,46 @@ class Agent:
             self.store.append_message(
                 self.session_id, role, content, tool_calls, tool_call_id, usage
             )
+            if role == "assistant" and content and content.strip():
+                if not self.store.get("onboarding_done"):
+                    self.store.set("onboarding_done", True)
 
     # Approval -----------------------------------------------------------
 
-    def approve(self, call_id: str, allowed: bool) -> None:
+    def approve(self, call_id: str, allowed: bool) -> bool:
+        pending = self._pending_approval_call
+        if pending is None:
+            return False
+        if call_id and pending.get("id") and call_id != pending.get("id"):
+            return False
         self._approve_allowed = allowed
         self._approve.set()
+        return True
 
     # Core loop ----------------------------------------------------------
 
     def run(self, user_text: str) -> None:
+        try:
+            self._run(user_text)
+        finally:
+            self._emit({"type": "done"})
+
+    def _run(self, user_text: str) -> None:
         self._stop.clear()
         self._pending_approval_call = None
-        if user_text and user_text.strip():
-            self._log_message("user", user_text)
-            self._emit({"type": "user_message", "text": user_text})
-
         messages: list[dict] = []
         if self.store and self.session_id:
             messages = self._load_history_messages()
         if user_text and user_text.strip():
             messages.append({"role": "user", "content": user_text})
+            self._log_message("user", user_text)
+            self._emit({"type": "user_message", "text": user_text})
 
         steps = 0
+        limit = PERSISTENT_MAX_STEPS if self.persistent else MAX_STEPS
         while not self._stop.is_set():
             steps += 1
-            if steps > MAX_STEPS:
+            if steps > limit:
                 self._emit({"type": "max_steps"})
                 return
 
@@ -254,16 +302,18 @@ class Agent:
                     should_cancel=self._stop.is_set,
                 )
             except ApiError as exc:
-                self._emit({"type": "error", "message": exc.message})
+                if not self._stop.is_set():
+                    self._emit({"type": "error", "message": exc.message})
                 return
             except Exception as exc:
-                self._emit({"type": "error", "message": str(exc)})
+                if not self._stop.is_set():
+                    self._emit({"type": "error", "message": str(exc)})
                 return
 
             if usage:
                 self._emit({"type": "usage", "usage": usage})
 
-            tool_calls = self._stream_tool_calls
+            tool_calls = list(self._stream_tool_calls)
             self._log_message(
                 "assistant", content or None,
                 [{"id": c.get("id"), "name": c.get("name"), "arguments": c.get("arguments", "")} for c in tool_calls],
@@ -271,19 +321,42 @@ class Agent:
             )
             self._emit({"type": "assistant_message", "content": content or "", "tool_calls": tool_calls})
 
-            if not tool_calls:
+            if not tool_calls or self._stop.is_set():
                 return
 
-            if self._stop.is_set():
-                return
-
-            pending = list(tool_calls)
-            while pending:
-                call = pending.pop(0)
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": content or None,
+                    "tool_calls": [
+                        {
+                            "id": call.get("id"),
+                            "type": "function",
+                            "function": {
+                                "name": call.get("name"),
+                                "arguments": call.get("arguments", ""),
+                            },
+                        }
+                        for call in tool_calls
+                    ],
+                }
+            )
+            for position, call in enumerate(tool_calls):
                 if self._stop.is_set():
-                    self._emit(
-                        {"type": "tool_result", "call_id": call.get("id"), "result": "Stopped by user."}
-                    )
+                    for rest in tool_calls[position:]:
+                        text = "Stopped by user."
+                        self._log_message("tool", text, tool_call_id=rest.get("id"))
+                        self._emit(
+                            {
+                                "type": "tool_result",
+                                "call_id": rest.get("id"),
+                                "name": rest.get("name"),
+                                "result": text,
+                            }
+                        )
+                        messages.append(
+                            {"role": "tool", "tool_call_id": rest.get("id") or "", "content": text}
+                        )
                     return
                 result = self._run_tool(call)
                 self._log_message("tool", result, tool_call_id=call.get("id"))
@@ -295,9 +368,9 @@ class Agent:
                         "result": result,
                     }
                 )
-                messages.append({"role": "assistant", "content": content or None, "tool_calls": pending + [call]})
-                messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
-                content = ""
+                messages.append(
+                    {"role": "tool", "tool_call_id": call.get("id") or "", "content": result}
+                )
 
     def _stream_event(self, event: dict) -> None:
         kind = event.get("type")
@@ -321,12 +394,22 @@ class Agent:
         if name in WRITE_TOOLS and self.mode != "Act":
             return f"Denied: {name} is not available in Plan mode."
 
-        needs_approval = name in WRITE_TOOLS
         credential_path = None
         if name == "read_file":
             credential_path = args.get("path")
-            if credential_path and is_credential_file(credential_path):
-                needs_approval = True
+            if not (credential_path and is_credential_file(credential_path)):
+                credential_path = None
+
+        needs_approval, risk, reason = self._approval_for(name, args, credential_path)
+        call_payload = {
+            "id": call.get("id"),
+            "name": name,
+            "arguments": args,
+            "credential_path": credential_path,
+            "risk": risk,
+            "reason": reason,
+            "policy": self.approval,
+        }
 
         if needs_approval:
             if name == "edit_file":
@@ -337,37 +420,32 @@ class Agent:
                 except ToolError as exc:
                     return f"Error: {exc}"
             elif name == "write_file":
-                diff_info = write_file(self.project_folder, args["path"], args["content"])
+                try:
+                    diff_info = write_file(self.project_folder, args["path"], args["content"])
+                except ToolError as exc:
+                    return f"Error: {exc}"
+            call_payload["diff"] = diff_info.get("diff") if diff_info else None
+            call_payload["rel_path"] = diff_info.get("rel_path") if diff_info else None
+            call_payload["is_new"] = bool(diff_info and diff_info.get("is_new"))
 
             self._pending_approval_call = call
-            self._emit(
-                {
-                    "type": "approval_required",
-                    "call": {
-                        "id": call.get("id"),
-                        "name": name,
-                        "arguments": args,
-                        "credential_path": credential_path,
-                        "diff": diff_info.get("diff") if diff_info else None,
-                        "rel_path": diff_info.get("rel_path") if diff_info else None,
-                        "is_new": bool(diff_info and diff_info.get("is_new")),
-                    },
-                }
-            )
+            self._emit({"type": "approval_required", "call": call_payload})
             self._approve.clear()
             self._approve_allowed = False
             self._approve.wait()
+            self._pending_approval_call = None
             if self._stop.is_set():
                 return "Stopped by user."
             if not self._approve_allowed:
                 return "Denied by user."
-            self._pending_approval_call = None
             if name == "edit_file":
                 apply_edit(self.project_folder, args["path"], args["old_str"], args["new_str"])
                 return self._format_diff(diff_info)
             if name == "write_file":
                 apply_write(self.project_folder, args["path"], args["content"])
                 return self._format_diff(diff_info)
+        elif name in WRITE_TOOLS or credential_path:
+            self._emit({"type": "approval_auto", "call": call_payload})
 
         try:
             return self._execute(name, args)
@@ -375,6 +453,17 @@ class Agent:
             return f"Error: {exc}"
         except Exception as exc:
             return f"Error: {type(exc).__name__}: {exc}"
+
+    def _approval_for(self, name: str, args: dict, credential_path: str | None = None) -> tuple[bool, str, str]:
+        """Decide whether a tool call needs approval under the current policy."""
+        risk, reason = assess_risk(name, args, credential_path)
+        if name not in WRITE_TOOLS and not credential_path:
+            return False, risk, reason
+        if self.approval == "Auto":
+            return False, risk, reason
+        if self.approval == "Manual":
+            return True, risk, reason
+        return risk == "HIGH" or bool(credential_path), risk, reason
 
     def _execute(self, name: str, args: dict) -> str:
         tool = TOOL_REGISTRY.get(name)
