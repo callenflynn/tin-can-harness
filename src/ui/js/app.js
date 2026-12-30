@@ -1432,10 +1432,12 @@ async function newSession() {
 // ---------- settings actions ----------
 
 function applyTheme(theme) {
-  const value = theme === 'phthalo' ? 'phthalo' : 'ember';
-  if (value === 'phthalo') document.body.setAttribute('data-theme', 'phthalo');
-  else document.body.removeAttribute('data-theme');
-  $$('[data-theme-pick]').forEach((btn) => btn.classList.toggle('active', btn.dataset.themePick === value));
+  const value = ['ember', 'light', 'beige', 'github-dark', 'phtalo', 'phthalo'].includes(theme)
+    ? (theme === 'phthalo' ? 'phtalo' : theme)
+    : 'ember';
+  if (value === 'ember') document.body.removeAttribute('data-theme');
+  else document.body.setAttribute('data-theme', value);
+  $('themeSelect').value = value;
   state.theme = value;
   try { localStorage.setItem('cal_ai_theme', value); } catch (err) { /* ignore */ }
 }
@@ -1443,17 +1445,22 @@ function applyTheme(theme) {
 function setTier(isPro) {
   state.proMode = !!isPro;
   appEl.classList.toggle('pro-mode', state.proMode);
-  $('simpleTierBtn').classList.toggle('active', !state.proMode);
-  $('proTierBtn').classList.toggle('active', state.proMode);
   $('settingsProSwitch').classList.toggle('on', state.proMode);
-  state.drawerOpen = state.proMode;
-  appEl.classList.toggle('drawer-open', state.drawerOpen);
+  setInspectorOpen(state.proMode);
   try { localStorage.setItem('cal_ai_pro_mode', state.proMode ? '1' : '0'); } catch (err) { /* ignore */ }
   renderInspector();
   if (state.proMode) {
     refreshFiles();
     if (state.inspectorTab === 'diff') loadDiff();
   }
+}
+
+function setInspectorOpen(isOpen) {
+  state.drawerOpen = !!isOpen;
+  appEl.classList.toggle('drawer-open', state.drawerOpen);
+  const toggle = $('inspectorToggleBtn');
+  toggle.classList.toggle('active', state.drawerOpen);
+  toggle.setAttribute('aria-expanded', String(state.drawerOpen));
 }
 
 function setMode(mode) {
@@ -1482,8 +1489,7 @@ function setPersistent(value) {
 }
 
 function openInspector(tab) {
-  state.drawerOpen = true;
-  appEl.classList.add('drawer-open');
+  setInspectorOpen(true);
   state.inspectorTab = tab;
   $$('.ins-tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
   renderInspector();
@@ -1531,8 +1537,7 @@ function closeMobileSidebar() {
 // ---------- events ----------
 
 function bindEvents() {
-  $('simpleTierBtn').addEventListener('click', () => setTier(false));
-  $('proTierBtn').addEventListener('click', () => setTier(true));
+  $('inspectorToggleBtn').addEventListener('click', () => setInspectorOpen(!state.drawerOpen));
   $('settingsProSwitch').addEventListener('click', () => setTier(!state.proMode));
 
   $$('.ins-tab').forEach((tab) => {
@@ -1801,12 +1806,11 @@ function bindEvents() {
   });
   $('sidebarScrim').addEventListener('click', closeMobileSidebar);
 
-  $$('[data-theme-pick]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      applyTheme(btn.dataset.themePick);
-      showToast('Theme: ' + (btn.dataset.themePick === 'phthalo' ? 'Phthalo Green' : 'Ember'));
-      if (BRIDGE) BRIDGE.save_settings({ theme: btn.dataset.themePick }).catch(() => {});
-    });
+  $('themeSelect').addEventListener('change', () => {
+    const theme = $('themeSelect').value;
+    applyTheme(theme);
+    showToast('Theme: ' + $('themeSelect').selectedOptions[0].textContent);
+    if (BRIDGE) BRIDGE.save_settings({ theme }).catch(() => {});
   });
 
   // Background art + glass sliders
@@ -1928,13 +1932,8 @@ async function boot() {
     if (savedTheme) applyTheme(savedTheme);
     state.proMode = localStorage.getItem('cal_ai_pro_mode') === '1';
     appEl.classList.toggle('pro-mode', state.proMode);
-    $('simpleTierBtn').classList.toggle('active', !state.proMode);
-    $('proTierBtn').classList.toggle('active', state.proMode);
     $('settingsProSwitch').classList.toggle('on', state.proMode);
-    if (state.proMode) {
-      state.drawerOpen = true;
-      appEl.classList.add('drawer-open');
-    }
+    setInspectorOpen(state.proMode);
   } catch (err) { /* ignore */ }
   renderStatus();
   renderModelSelect();

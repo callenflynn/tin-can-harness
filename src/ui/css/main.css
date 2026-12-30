@@ -53,9 +53,203 @@
       color: inherit;
     }
 
-    /* Subtle dark ambient layer so frosted privacy glass reads naturally */
+    body[data-theme="light"] {
+      --bg-canvas: #faf8f6;
+      --bg-sidebar: rgba(255, 255, 255, 0.86);
+      --glass-bg: rgba(255, 255, 255, 0.56);
+      --glass-bg-strong: rgba(255, 255, 255, 0.72);
+      --glass-border: rgba(23, 19, 17, 0.085);
+      --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      --bg-hover: rgba(23, 19, 17, 0.055);
+      --bg-active: rgba(23, 19, 17, 0.11);
+      --border: rgba(23, 19, 17, 0.09);
+      --border-strong: rgba(23, 19, 17, 0.14);
+      --text-primary: #171311;
+      --text-secondary: #4f4742;
+      --text-muted: #6b625c;
+      --accent: #ff3b00;
+      --accent-hover: #e53700;
+      --accent-fg: #0a0807;
+      --accent-soft: rgba(255, 59, 0, 0.12);
+      --accent-text: #b93c0b;
+      --bg-gradient: linear-gradient(148deg, #faf8f6 0%, #f5f0ec 50%, #ede7e2 100%);
+      --glass-rgb: 255, 255, 255;
+      --sidebar-rgb: 255, 255, 255;
+      --statusbar-rgb: 250, 248, 246;
+      --theme-shadow: rgba(46, 34, 24, 0.10);
+      --accent-shadow: rgba(255, 59, 0, 0.22);
+      --green: #1f7a34;
+      --amber: #8a5a00;
+      --red: #b42318;
+    }
 
-    body[data-theme="phthalo"] {
+    body[data-theme="beige"] {
+      --bg-canvas: #f1e9da;
+      --bg-sidebar: rgba(248, 242, 230, 0.86);
+      --glass-bg: rgba(248, 242, 230, 0.56);
+      --glass-bg-strong: rgba(248, 242, 230, 0.72);
+      --glass-border: rgba(43, 34, 24, 0.10);
+      --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      --bg-hover: rgba(43, 34, 24, 0.055);
+      --bg-active: rgba(43, 34, 24, 0.11);
+      --border: rgba(43, 34, 24, 0.11);
+      --border-strong: rgba(43, 34, 24, 0.15);
+      --text-primary: #2b2218;
+      --text-secondary: #514739;
+      --text-muted: #695c4b;
+      --accent: #d9480f;
+      --accent-hover: #c43f0b;
+      --accent-fg: #0a0807;
+      --accent-soft: rgba(217, 72, 15, 0.12);
+      --accent-text: #9a3412;
+      --bg-gradient: linear-gradient(148deg, #f1e9da 0%, #f8f2e6 48%, #e8ddc9 100%);
+      --glass-rgb: 248, 242, 230;
+      --sidebar-rgb: 248, 242, 230;
+      --statusbar-rgb: 241, 233, 218;
+      --theme-shadow: rgba(57, 38, 19, 0.14);
+      --accent-shadow: rgba(217, 72, 15, 0.24);
+      --green: #2f6b2a;
+      --amber: #7a4f00;
+      --red: #9f1c12;
+    }
+
+    body[data-theme="github-dark"] {
+      --bg-canvas: #0d1117;
+      --bg-sidebar: rgba(22, 27, 34, 0.86);
+      --glass-bg: rgba(22, 27, 34, 0.56);
+      --glass-bg-strong: rgba(22, 27, 34, 0.72);
+      --glass-border: rgba(230, 237, 243, 0.085);
+      --glass-highlight: inset 0 1px 0 rgba(230, 237, 243, 0.06);
+      --bg-hover: rgba(230, 237, 243, 0.055);
+      --bg-active: rgba(230, 237, 243, 0.11);
+      --border: rgba(230, 237, 243, 0.07);
+      --border-strong: rgba(230, 237, 243, 0.12);
+      --text-primary: #e6edf3;
+      --text-secondary: #c9d1d9;
+      --text-muted: #8b949e;
+      --accent: #0FBF3E;
+      --accent-hover: #2bd957;
+      --accent-fg: #0d1117;
+      --accent-soft: rgba(15, 191, 62, 0.14);
+      --accent-text: #0FBF3E;
+      --bg-gradient: linear-gradient(148deg, #0d1117 0%, #161b22 50%, #21262d 100%);
+      --glass-rgb: 22, 27, 34;
+      --sidebar-rgb: 22, 27, 34;
+      --statusbar-rgb: 13, 17, 23;
+      --theme-shadow: rgba(0, 0, 0, 0.48);
+      --accent-shadow: rgba(15, 191, 62, 0.30);
+      --green: #3fb950;
+      --amber: #d29922;
+      --red: #ff7b72;
+    }
+
+    body[data-theme="light"] .glass,
+    body[data-theme="beige"] .glass,
+    body[data-theme="github-dark"] .glass {
+      background: linear-gradient(
+        135deg,
+        rgba(var(--glass-rgb), calc(var(--privacy-alpha) + 0.18)) 0%,
+        rgba(var(--glass-rgb), var(--privacy-alpha)) 48%,
+        rgba(var(--glass-rgb), calc(var(--privacy-alpha) + 0.18)) 100%
+      );
+      border-color: var(--glass-border);
+      box-shadow:
+        var(--glass-highlight),
+        inset 0 -1px 0 var(--glass-border),
+        0 18px 48px var(--theme-shadow);
+    }
+
+    body[data-theme="light"] .sidebar,
+    body[data-theme="beige"] .sidebar,
+    body[data-theme="github-dark"] .sidebar {
+      background: linear-gradient(
+        180deg,
+        rgba(var(--sidebar-rgb), calc(var(--privacy-alpha) + 0.18)) 0%,
+        rgba(var(--sidebar-rgb), var(--privacy-alpha)) 100%
+      );
+      border-right-color: var(--glass-border);
+      box-shadow:
+        inset -1px 0 0 var(--glass-border),
+        8px 0 28px var(--theme-shadow);
+    }
+
+    body[data-theme="light"] .composer:focus-within,
+    body[data-theme="beige"] .composer:focus-within,
+    body[data-theme="github-dark"] .composer:focus-within {
+      border-color: var(--accent);
+      box-shadow:
+        var(--glass-highlight),
+        inset 0 -1px 0 var(--glass-border),
+        0 18px 48px var(--theme-shadow),
+        0 0 0 2px var(--accent-soft);
+    }
+
+    body[data-theme="light"] .btn-new-session,
+    body[data-theme="light"] .btn-send:not(.stop-mode),
+    body[data-theme="light"] .modal-submit,
+    body[data-theme="light"] .btn-approve,
+    body[data-theme="beige"] .btn-new-session,
+    body[data-theme="beige"] .btn-send:not(.stop-mode),
+    body[data-theme="beige"] .modal-submit,
+    body[data-theme="beige"] .btn-approve,
+    body[data-theme="github-dark"] .btn-new-session,
+    body[data-theme="github-dark"] .btn-send:not(.stop-mode),
+    body[data-theme="github-dark"] .modal-submit,
+    body[data-theme="github-dark"] .btn-approve,
+    body[data-theme="light"] .setup-step.done .step-num,
+    body[data-theme="beige"] .setup-step.done .step-num,
+    body[data-theme="github-dark"] .setup-step.done .step-num,
+    body[data-theme="light"] .toggle-switch.on,
+    body[data-theme="beige"] .toggle-switch.on,
+    body[data-theme="github-dark"] .toggle-switch.on {
+      background-image: linear-gradient(135deg, var(--accent), var(--accent-hover));
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.28),
+        0 2px 10px var(--accent-shadow);
+    }
+
+    body[data-theme="light"] .btn-new-session:hover,
+    body[data-theme="light"] .btn-send:hover:not(:disabled, .stop-mode),
+    body[data-theme="light"] .modal-submit:hover,
+    body[data-theme="light"] .btn-approve:hover,
+    body[data-theme="beige"] .btn-new-session:hover,
+    body[data-theme="beige"] .btn-send:hover:not(:disabled, .stop-mode),
+    body[data-theme="beige"] .modal-submit:hover,
+    body[data-theme="beige"] .btn-approve:hover,
+    body[data-theme="github-dark"] .btn-new-session:hover,
+    body[data-theme="github-dark"] .btn-send:hover:not(:disabled, .stop-mode),
+    body[data-theme="github-dark"] .modal-submit:hover,
+    body[data-theme="github-dark"] .btn-approve:hover {
+      background: linear-gradient(135deg, var(--accent-hover), var(--accent));
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.36),
+        0 4px 14px var(--accent-shadow);
+    }
+
+    body[data-theme="light"] .ctx-fill,
+    body[data-theme="beige"] .ctx-fill,
+    body[data-theme="github-dark"] .ctx-fill {
+      background: linear-gradient(90deg, var(--accent), var(--accent-hover));
+      box-shadow: 0 0 8px var(--accent-shadow);
+    }
+
+    body[data-theme="light"] .project-row.mounted,
+    body[data-theme="beige"] .project-row.mounted,
+    body[data-theme="github-dark"] .project-row.mounted {
+      background: var(--accent-soft);
+      border-color: var(--glass-border);
+    }
+
+    body[data-theme="light"] .session-item.active,
+    body[data-theme="beige"] .session-item.active,
+    body[data-theme="github-dark"] .session-item.active {
+      background: var(--accent-soft);
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
+
+    /* dark ambient layer for frosted glass */
+
+    body[data-theme="phtalo"] {
       --bg-canvas: #060f0b;
       --accent: #d4af37;
       --accent-hover: #e3c155;
@@ -68,7 +262,7 @@
       --statusbar-rgb: 7, 17, 13;
     }
 
-    body[data-theme="phthalo"] .glass {
+    body[data-theme="phtalo"] .glass {
       border-color: rgba(140, 229, 195, 0.14);
       box-shadow:
         inset 0 1px 0 rgba(212, 175, 55, 0.18),
@@ -76,33 +270,33 @@
         0 18px 48px rgba(0, 0, 0, 0.55);
     }
 
-    body[data-theme="phthalo"] .composer:focus-within {
+    body[data-theme="phtalo"] .composer:focus-within {
       border-color: rgba(212, 175, 55, 0.45);
     }
 
-    body[data-theme="phthalo"] .slash-cmd,
-    body[data-theme="phthalo"] .step-action,
-    body[data-theme="phthalo"] .msg.user .msg-role {
+    body[data-theme="phtalo"] .slash-cmd,
+    body[data-theme="phtalo"] .step-action,
+    body[data-theme="phtalo"] .msg.user .msg-role {
       color: var(--accent-text);
     }
 
-    body[data-theme="phthalo"] .setup-step.done .step-action {
+    body[data-theme="phtalo"] .setup-step.done .step-action {
       color: #d4af37;
     }
 
-    body[data-theme="phthalo"] .section-label {
+    body[data-theme="phtalo"] .section-label {
       color: rgba(140, 229, 195, 0.62);
     }
 
-    body[data-theme="phthalo"] .sidebar-brand {
+    body[data-theme="phtalo"] .sidebar-brand {
       color: #f4fbf7;
     }
 
-    body[data-theme="phthalo"] .btn-new-session,
-    body[data-theme="phthalo"] .btn-send,
-    body[data-theme="phthalo"] .modal-submit,
-    body[data-theme="phthalo"] .setup-step.done .step-num,
-    body[data-theme="phthalo"] .toggle-switch.on {
+    body[data-theme="phtalo"] .btn-new-session,
+    body[data-theme="phtalo"] .btn-send,
+    body[data-theme="phtalo"] .modal-submit,
+    body[data-theme="phtalo"] .setup-step.done .step-num,
+    body[data-theme="phtalo"] .toggle-switch.on {
       background: linear-gradient(
         135deg,
         #9e761c 0%,
@@ -118,9 +312,9 @@
         0 2px 10px rgba(212, 175, 55, 0.22);
     }
 
-    body[data-theme="phthalo"] .btn-new-session:hover,
-    body[data-theme="phthalo"] .btn-send:hover:not(:disabled),
-    body[data-theme="phthalo"] .modal-submit:hover {
+    body[data-theme="phtalo"] .btn-new-session:hover,
+    body[data-theme="phtalo"] .btn-send:hover:not(:disabled),
+    body[data-theme="phtalo"] .modal-submit:hover {
       background: linear-gradient(
         135deg,
         #b88c24 0%,
@@ -135,61 +329,37 @@
         0 4px 14px rgba(226, 192, 91, 0.34);
     }
 
-    body[data-theme="phthalo"] .btn-send.stop-mode {
+    body[data-theme="phtalo"] .btn-send.stop-mode {
       background: rgba(255, 255, 255, 0.14);
       color: var(--text-primary);
       box-shadow: none;
     }
 
-    body[data-theme="phthalo"] .setup-step.done .step-action {
+    body[data-theme="phtalo"] .setup-step.done .step-action {
       background: linear-gradient(135deg, #d4af37 0%, #fff1ad 50%, #c89d28 100%);
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
     }
 
-    body[data-theme="phthalo"] .ctx-fill {
+    body[data-theme="phtalo"] .ctx-fill {
       background: linear-gradient(90deg, #b88c24, #fff0a8, #d4af37);
     }
 
-    body[data-theme="phthalo"] .theme-btn.active {
-      border-color: rgba(242, 214, 114, 0.65);
-      box-shadow: inset 0 1px 0 rgba(255, 246, 200, 0.25);
-    }
-
-
-    .theme-swatches {
-      display: inline-flex;
-      gap: 6px;
-    }
-
-    .theme-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 28px;
-      padding: 0 10px;
-      border-radius: 6px;
-      border: 1px solid var(--border-strong);
-      background: rgba(255, 255, 255, 0.04);
-      color: var(--text-secondary);
-      font-size: 12px;
-      cursor: pointer;
-      transition: all 120ms ease;
-    }
-
-    .theme-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
-    .theme-btn.active {
-      border-color: var(--accent);
-      background: var(--accent-soft);
+    .theme-select {
+      width: 160px;
+      max-width: 160px;
+      border-color: var(--border-strong);
+      background-color: var(--glass-bg);
       color: var(--text-primary);
     }
 
-    .swatch-dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 3px;
-      display: inline-block;
+    .theme-select:hover { background-color: var(--bg-hover); }
+    .theme-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .theme-select option { background: var(--bg-canvas); color: var(--text-primary); }
+
+    @media (max-width: 420px) {
+      .theme-select { width: 138px; }
     }
 
     .ambient-bg {
@@ -275,6 +445,7 @@
         0 18px 48px rgba(0, 0, 0, 0.55);
     }
 
+    /* App shell and left sidebar */
     .app {
       position: relative;
       z-index: 1;
@@ -500,35 +671,28 @@
       cursor: pointer;
     }
 
-    /* Simple | Pro segmented switch */
-    .ui-tier-switch {
+    .panel-toggle-btn {
+      width: 32px;
+      height: 30px;
       display: inline-flex;
-      padding: 2px;
-      background: rgba(255, 255, 255, 0.04);
+      align-items: center;
+      justify-content: center;
+      background: var(--glass-bg);
       border: 1px solid var(--border);
-      border-radius: 7px;
-    }
-
-    .tier-btn {
-      height: 24px;
-      padding: 0 10px;
-      font-size: 11.5px;
-      font-weight: 500;
-      border: none;
-      border-radius: 5px;
-      background: transparent;
-      color: var(--text-muted);
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
       cursor: pointer;
-      transition: all 120ms ease;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
     }
 
-    .tier-btn.active {
-      background: rgba(255, 255, 255, 0.1);
+    .panel-toggle-btn:hover {
+      background: var(--bg-hover);
       color: var(--text-primary);
     }
 
-    .tier-btn.pro-btn.active {
+    .panel-toggle-btn.active {
       background: var(--accent-soft);
+      border-color: var(--accent);
       color: var(--accent-text);
     }
 
@@ -1002,7 +1166,7 @@
 
     .ctx-fill { height: 100%; background: var(--accent); width: 0%; transition: width 200ms ease; }
 
-    /* Right Privacy-Glass Inspector Drawer */
+    /* privacy glass inspector */
     .inspector {
       overflow: hidden;
       display: flex;
@@ -1460,7 +1624,7 @@
       color: var(--text-secondary);
     }
 
-    body[data-theme="phthalo"] .btn-approve {
+    body[data-theme="phtalo"] .btn-approve {
       background: linear-gradient(135deg, #9e761c 0%, #e6c45a 24%, #fff2b2 48%, #d4af37 68%, #9a721a 100%);
       color: #141006;
     }
@@ -1517,7 +1681,7 @@
       .mobile-menu-btn { display: inline-flex; }
       .workspace, .composer-wrap { padding-left: 14px; padding-right: 14px; }
     }
-/* ---------- additions for the live desktop UI ---------- */
+/* additions for the live desktop UI */
 .tool-fail { color: var(--red); }
 .msg.assistant .msg-body { white-space: normal; }
 .msg.assistant .msg-body > :first-child { margin-top: 0; }

@@ -23,23 +23,23 @@ Three priorities, in order: the conversation and code are the interface; the use
 Multiline, grows to 8 lines. Enter sends, Shift+Enter adds a line. Below it: mode switch, model picker, Send (becomes Stop while running).
 
 ## Themes
-| Token | Dark | Light | Beige | GitHub Dark |
-|---|---|---|---|---|
-| bg | #0A0807 | #FAF8F6 | #F1E9DA | #0D1117 |
-| surface | #12100F | #FFFFFF | #F8F2E6 | #161B22 |
-| surface-2 | #1C1917 | #F1EDEA | #E8DDC9 | #21262D |
-| border | #2A2625 | #E0DAD6 | #D6C8AE | #30363D |
-| text | #E6E2DE | #171311 | #2B2218 | #E6EDF3 |
-| muted | #99918B | #6B625C | #695C4B | #8B949E |
-| accent (fills, rules) | #FF3B00 | #FF3B00 | #D9480F | #2F81F7 |
-| accent-text (links) | #FF7845 | #B93C0B | #9A3412 | #58A6FF |
-| on-accent | #0A0807 | #0A0807 | #0A0807 | #0D1117 |
-| success | #7FC97F | #1F7A34 | #2F6B2A | #3FB950 |
-| warning | #E5C078 | #8A5A00 | #7A4F00 | #D29922 |
-| danger | #FF6B6B | #B42318 | #9F1C12 | #FF7B72 |
+| Token | Dark | Light | Beige | GitHub Dark | Phtalo |
+|---|---|---|---|---|---|
+| bg | #0A0807 | #FAF8F6 | #F1E9DA | #0D1117 | #060F0B |
+| surface | #12100F | #FFFFFF | #F8F2E6 | #161B22 | #141418 |
+| surface-2 | #1C1917 | #F1EDEA | #E8DDC9 | #21262D | #121216 |
+| border | #2A2625 | #E0DAD6 | #D6C8AE | #30363D | #1C2C22 |
+| text | #E6E2DE | #171311 | #2B2218 | #E6EDF3 | #FAFAFA |
+| muted | #99918B | #6B625C | #695C4B | #8B949E | #9E9EAA |
+| accent (fills, rules) | #FF3B00 | #FF3B00 | #D9480F | #0FBF3E | #D4AF37 |
+| accent-text (links) | #FF7845 | #B93C0B | #9A3412 | #0FBF3E | #8CE5C3 |
+| on-accent | #0A0807 | #0A0807 | #0A0807 | #0D1117 | #0B1410 |
+| success | #7FC97F | #1F7A34 | #2F6B2A | #3FB950 | #22C55E |
+| warning | #E5C078 | #8A5A00 | #7A4F00 | #D29922 | #F59E0B |
+| danger | #FF6B6B | #B42318 | #9F1C12 | #FF7B72 | #EF4444 |
 
 Syntax: keys/keywords use accent-text, strings success, numbers warning, comments muted.
-The default follows the OS (Dark or Light). Beige and GitHub Dark are manual choices.
+The default follows the OS (Dark or Light). Beige, GitHub Dark, and Phtalo are manual choices.
 
 ## Type
 The same system stacks as the site. Do not download fonts.
