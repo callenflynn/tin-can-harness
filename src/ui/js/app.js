@@ -16,7 +16,6 @@ const workspaceEl = $('workspace');
 const slashMenu = $('slashMenu');
 const attachmentsRow = $('attachmentsRow');
 const inspectorBody = $('inspectorBody');
-const drawerToggleBtn = $('drawerToggleBtn');
 const toastEl = $('toast');
 const approvalMenu = $('approvalMenu');
 const sendBtn = $('sendBtn');
@@ -1449,7 +1448,6 @@ function setTier(isPro) {
   $('settingsProSwitch').classList.toggle('on', state.proMode);
   state.drawerOpen = state.proMode;
   appEl.classList.toggle('drawer-open', state.drawerOpen);
-  drawerToggleBtn.classList.toggle('active', state.drawerOpen);
   try { localStorage.setItem('cal_ai_pro_mode', state.proMode ? '1' : '0'); } catch (err) { /* ignore */ }
   renderInspector();
   if (state.proMode) {
@@ -1486,7 +1484,6 @@ function setPersistent(value) {
 function openInspector(tab) {
   state.drawerOpen = true;
   appEl.classList.add('drawer-open');
-  drawerToggleBtn.classList.add('active');
   state.inspectorTab = tab;
   $$('.ins-tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
   renderInspector();
@@ -1537,17 +1534,6 @@ function bindEvents() {
   $('simpleTierBtn').addEventListener('click', () => setTier(false));
   $('proTierBtn').addEventListener('click', () => setTier(true));
   $('settingsProSwitch').addEventListener('click', () => setTier(!state.proMode));
-
-  drawerToggleBtn.addEventListener('click', () => {
-    state.drawerOpen = !state.drawerOpen;
-    appEl.classList.toggle('drawer-open', state.drawerOpen);
-    drawerToggleBtn.classList.toggle('active', state.drawerOpen);
-    renderInspector();
-    if (state.drawerOpen) {
-      refreshFiles();
-      if (state.inspectorTab === 'diff') loadDiff();
-    }
-  });
 
   $$('.ins-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
@@ -1948,7 +1934,6 @@ async function boot() {
     if (state.proMode) {
       state.drawerOpen = true;
       appEl.classList.add('drawer-open');
-      drawerToggleBtn.classList.add('active');
     }
   } catch (err) { /* ignore */ }
   renderStatus();
