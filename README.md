@@ -150,3 +150,15 @@ If the model does not stream tool calls, agent mode will not work with it.
 
 Dark, Light, Beige and GitHub Dark, per `DESIGN.md`. The default follows the OS
 (Light or Dark); Beige and GitHub Dark are manual choices in Settings.
+
+## Context and skills
+
+See [docs/context.md](docs/context.md) for progressive disclosure, how to organize skills, and how to inspect context usage.
+
+## Uploaded files
+
+See [docs/files.md](docs/files.md) for automatic document extraction, chunk retrieval, page inspection, and file settings.
+
+## Conversations and workspaces
+
+See [docs/conversations.md](docs/conversations.md) for general chat by default, optional project workspaces, explicit paths, and migration.

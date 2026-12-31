@@ -15,6 +15,15 @@ import webview
 
 from agent import Agent
 from api import ApiClient, DEFAULT_BASE_URL
+from fileproc import (
+    FileProcessingError,
+    cleanup_temp_uploads,
+    decode_upload_base64,
+    load_config as load_file_config,
+    process_file,
+    save_upload,
+    uploads_root_for,
+)
 from skills import SkillError, SkillManager
 from store import KEYRING_KEY, KEYRING_SERVICE, Store, data_dir
 
@@ -111,7 +120,11 @@ class Bridge:
         self.keyring_message = None
         self.connected = False
         self.provider = self.settings.get("provider") or ""
-        self.project_folder = self.settings.get("project_folder") or ""
+        # New conversations are general by default; workspaces are optional.
+        self.project_folder = ""
+        self.current_workspace_id = None
+        self.workspace_name = ""
+        self.conversation_mode = "general"
         self.model = self.settings.get("model") or ""
         self.mode = self.settings.get("mode") or "Plan"
         if self.mode not in ("Plan", "Act"):
@@ -137,6 +150,16 @@ class Bridge:
         self.current_session_id = None
         self._pending_models = []
         self._first_run_banner_shown = False
+        self._fallback_client = None
+        self.execution_limits = self.store.get("execution_limits") or {}
+        self.file_processing = load_file_config(self.store)
+        self._file_threads: dict[str, threading.Thread] = {}
+        self._file_lock = threading.Lock()
+        try:
+            self.interrupted_runs = self.store.recover_interrupted_runs()
+        except Exception:
+            self.interrupted_runs = []
+        self._recover_uploaded_files()
 
         self._probe_keyring()
         self._restore_connection()
@@ -205,7 +228,7 @@ class Bridge:
             "keyring_available": self.keyring_available,
             "keyring_message": self.keyring_message,
             "needs_key": not self.connected,
-            "needs_folder": not bool(self.project_folder),
+            "needs_folder": False,
             "base_url": self.base_url,
             "provider": self.provider,
             "theme": self.theme,
@@ -217,11 +240,32 @@ class Bridge:
             or self.store.has_successful_reply(),
             "model": self.model,
             "project_folder": self.project_folder,
+            "workspace_id": self.current_workspace_id,
+            "current_workspace_id": self.current_workspace_id,
+            "workspace_name": self.workspace_name,
+            "conversation_mode": self.conversation_mode,
+            "workspaces": self.store.list_workspaces(),
             "sessions": self.store.list_sessions(),
             "models": models,
             "current_session": self.current_session_id,
             "auto_update_skills": self.auto_update_skills,
             "ponytail_mode": self.ponytail_mode,
+            "execution_limits": self.execution_limits,
+            "file_processing": self.file_processing,
+            "file_config_defaults": load_file_config(None),
+            "uploaded_files": self.files_list(),
+            "context_stats": self.context_stats(),
+            "interrupted_runs": [
+                {
+                    "run_id": run.get("run_id"),
+                    "session_id": run.get("session_id"),
+                    "request": run.get("request"),
+                    "status": run.get("status"),
+                    "error": run.get("error"),
+                    "iteration_count": run.get("iteration_count"),
+                }
+                for run in self.interrupted_runs
+            ],
         }
 
     def connect_provider(self, provider, base_url, key="", model=None):
@@ -281,11 +325,95 @@ class Bridge:
             "keyring_message": self.keyring_message,
         }
 
+    def workspaces_list(self):
+        return {"ok": True, "workspaces": self.store.list_workspaces()}
+
+    def create_workspace(self, name, path=None, create_dir=False):
+        if not path:
+            path = self.select_folder()
+            if not path:
+                return {"ok": False, "cancelled": True}
+        try:
+            workspace = self.store.create_workspace(name, path, bool(create_dir))
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "workspace": workspace, "workspaces": self.store.list_workspaces()}
+
+    def delete_workspace(self, workspace_id):
+        if self.current_session_id:
+            session = self.store.get_session(self.current_session_id)
+            if session and session.get("workspace_id") == workspace_id:
+                self.current_workspace_id = None
+                self.project_folder = ""
+                self.workspace_name = ""
+                self.conversation_mode = "general"
+        ok = self.store.delete_workspace(workspace_id)
+        return {
+            "ok": ok,
+            "workspaces": self.store.list_workspaces(),
+            "sessions": self.store.list_sessions(),
+        }
+
+    def _apply_session_workspace(self, session):
+        workspace = None
+        if session and session.get("workspace_id"):
+            workspace = self.store.get_workspace(session["workspace_id"])
+        if workspace is not None:
+            self.current_workspace_id = workspace["id"]
+            self.project_folder = workspace["root_path"]
+            self.workspace_name = workspace["name"]
+            self.conversation_mode = "project"
+        else:
+            self.current_workspace_id = None
+            self.project_folder = ""
+            self.workspace_name = ""
+            self.conversation_mode = "general"
+
+    def set_workspace(self, workspace_id):
+        """Attach a workspace to the current conversation, or select it for a new one."""
+        if self.current_session_id:
+            try:
+                session = self.store.set_session_workspace(self.current_session_id, workspace_id)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if session is None:
+                return {"ok": False, "error": "Unknown conversation."}
+            self._apply_session_workspace(session)
+        elif workspace_id:
+            workspace = self.store.get_workspace(workspace_id)
+            if workspace is None:
+                return {"ok": False, "error": "Unknown workspace."}
+            self.current_workspace_id = workspace["id"]
+            self.project_folder = workspace["root_path"]
+            self.workspace_name = workspace["name"]
+            self.conversation_mode = "project"
+        else:
+            self.current_workspace_id = None
+            self.project_folder = ""
+            self.workspace_name = ""
+            self.conversation_mode = "general"
+        return {
+            "ok": True,
+            "workspace": self.store.get_workspace(self.current_workspace_id),
+            "workspace_id": self.current_workspace_id,
+            "conversation_mode": self.conversation_mode,
+            "project_folder": self.project_folder,
+            "branch": self.get_git_branch(),
+        }
+
     def set_project_folder(self, path):
-        self.project_folder = path or ""
-        self.settings["project_folder"] = self.project_folder
-        self.store.set("project_folder", self.project_folder)
-        return {"ok": True, "folder": self.project_folder, "branch": self.get_git_branch()}
+        """Legacy helper: link a folder as a workspace and attach it."""
+        path = (path or "").strip()
+        if not path:
+            return self.set_workspace(None) | {"folder": ""}
+        try:
+            workspace = self.store.create_workspace(None, path, False)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+        result = self.set_workspace(workspace["id"])
+        result["folder"] = workspace["root_path"]
+        result["branch"] = self.get_git_branch()
+        return result
 
     def select_folder(self):
         try:
@@ -307,7 +435,8 @@ class Bridge:
 
     def save_settings(self, settings):
         for key in ("theme", "mode", "model", "approval", "persistent", "auto_update_skills",
-                     "ponytail_mode", "titlebar"):
+                     "ponytail_mode", "titlebar", "execution_limits", "fallback_model",
+                     "fallback_base_url", "fallback_api_key", "file_processing"):
             if key in settings and settings[key] is not None:
                 self.settings[key] = settings[key]
                 self.store.set(key, settings[key])
@@ -330,6 +459,10 @@ class Bridge:
         if ponytail_mode in ("", "lite", "full", "ultra", "off"):
             self.ponytail_mode = ponytail_mode or ""
         self.titlebar = self.settings.get("titlebar", True) is not False
+        if "execution_limits" in settings and isinstance(settings["execution_limits"], dict):
+            self.execution_limits = dict(settings["execution_limits"])
+        if "file_processing" in settings and isinstance(settings["file_processing"], dict):
+            self.file_processing = load_file_config(self.store, settings["file_processing"])
         self.store.set("mode", self.mode)
         if "auto_update_skills" in settings:
             self.skill_manager.set_auto_update(self.auto_update_skills)
@@ -392,7 +525,7 @@ class Bridge:
     def get_diff(self):
         folder = self.project_folder
         if not folder or not os.path.isdir(folder):
-            return {"ok": False, "error": "No project folder selected."}
+            return {"ok": False, "error": "No workspace is attached to this conversation."}
         try:
             done = subprocess.run(
                 ["git", "-C", folder, "diff", "--no-color"],
@@ -419,11 +552,17 @@ class Bridge:
     def list_sessions(self):
         return self.store.list_sessions()
 
-    def new_session(self, name=None):
+    def new_session(self, name=None, workspace_id=None, conversation_mode=None):
         if not name:
             name = "Session"
-        sid = self.store.create_session(name, self.project_folder, self.model, self.mode)
+        if workspace_id is None and conversation_mode is None and self.current_workspace_id:
+            workspace_id = self.current_workspace_id
+        sid = self.store.create_session(
+            name, None, self.model, self.mode,
+            workspace_id=workspace_id, conversation_mode=conversation_mode,
+        )
         self.current_session_id = sid
+        self._apply_session_workspace(self.store.get_session(sid))
         return sid
 
     def open_session(self, sid):
@@ -441,6 +580,9 @@ class Bridge:
             self.model = model
             self.settings["model"] = model
             self.store.set("model", model)
+            self._apply_session_workspace(session)
+        else:
+            self._apply_session_workspace(None)
         messages = self.store.get_messages(sid) if sid else []
         return {"session": session, "messages": messages}
 
@@ -448,6 +590,11 @@ class Bridge:
         if self.agent_thread and self.agent_thread.is_alive():
             self.stop()
         self.current_session_id = None
+        # A new conversation defaults to a general conversation.
+        self.current_workspace_id = None
+        self.project_folder = ""
+        self.workspace_name = ""
+        self.conversation_mode = "general"
         return {"ok": True}
 
     def rename_session(self, sid, name):
@@ -472,22 +619,39 @@ class Bridge:
 
     # ---------- chat ----------
 
-    def send_message(self, text):
+    def send_message(self, text, file_ids=None, workspace_id=None):
         if not self.connected:
             return {"ok": False, "error": "Connect an AI provider first."}
-        if not self.project_folder:
-            return {"ok": False, "error": "Choose a project folder first."}
         if self.agent_thread and self.agent_thread.is_alive():
             return {"ok": False, "error": "Already running."}
 
         sid = self.current_session_id
         if not sid:
             first_line = (text or "").strip().splitlines()[0] if (text or "").strip() else "Session"
-            sid = self.new_session(first_line[:40] or "Session")
+            if workspace_id is not None:
+                try:
+                    sid = self.new_session(first_line[:40] or "Session", workspace_id=workspace_id)
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+            else:
+                sid = self.new_session(first_line[:40] or "Session")
+        session = self.store.get_session(sid)
+        self._apply_session_workspace(session)
 
         self.api.api_key = self.api_key
         self.api.base_url = self.base_url
         subagent_manager = self._ensure_subagent_manager()
+        fallback_api, fallback_model = self._build_fallback()
+        attached_ids = []
+        if isinstance(file_ids, (list, tuple)):
+            for file_id in file_ids:
+                if isinstance(file_id, str) and self.store.get_uploaded_file(file_id):
+                    self.store.attach_file_to_session(sid, file_id)
+                    attached_ids.append(file_id)
+        # Include files already attached to this session.
+        for record in self.store.list_session_files(sid):
+            if record["file_id"] not in attached_ids:
+                attached_ids.append(record["file_id"])
         self.agent = Agent(
             api=self.api,
             project_folder=self.project_folder,
@@ -501,10 +665,322 @@ class Bridge:
             skill_manager=self.skill_manager,
             subagent_manager=subagent_manager,
             ponytail_mode=self.ponytail_mode,
+            limits=self.execution_limits,
+            fallback_api=fallback_api,
+            fallback_model=fallback_model,
+            file_ids=attached_ids,
+            workspace_name=self.workspace_name,
+            workspace_id=self.current_workspace_id,
+            conversation_mode=self.conversation_mode,
         )
         self.agent_thread = threading.Thread(target=self.agent.run, args=(text,), daemon=True)
         self.agent_thread.start()
-        return {"ok": True, "session": sid}
+        return {"ok": True, "session": sid, "run_id": self.agent.run_id}
+
+    def _build_fallback(self):
+        """Optional configured fallback provider (settings keys, no UI needed)."""
+        model = (self.settings.get("fallback_model") or "").strip()
+        if not model:
+            return None, None
+        base = (self.settings.get("fallback_base_url") or self.base_url or "").strip()
+        key = self.settings.get("fallback_api_key") or self.api_key
+        if self._fallback_client is None:
+            self._fallback_client = ApiClient(base_url=base, api_key=key)
+        else:
+            self._fallback_client.base_url = base
+            self._fallback_client.api_key = key
+        return self._fallback_client, model
+
+    def context_stats(self):
+        """Return context token accounting and discovery diagnostics."""
+        agent = self.agent
+        last_run = dict(getattr(agent, "context_stats", None) or {})
+        manager = getattr(agent, "context", None)
+        resources = []
+        if manager is not None:
+            try:
+                resources = [
+                    {
+                        "id": item.get("id"),
+                        "type": item.get("type"),
+                        "description": item.get("description"),
+                        "location": item.get("location"),
+                    }
+                    for item in manager.discover()
+                ]
+            except Exception:
+                resources = []
+        return {
+            "last_run": last_run,
+            "resources": resources,
+            "estimate": "characters / 4 heuristic (no provider tokenizer)",
+        }
+
+    # ---------- uploaded files ----------
+
+    def _file_summary(self, record):
+        meta = record.get("meta") or {}
+        return {
+            "file_id": record.get("file_id"),
+            "name": record.get("original_name"),
+            "mime_type": record.get("mime_type"),
+            "size": record.get("size"),
+            "status": record.get("status"),
+            "kind": meta.get("kind"),
+            "engine": record.get("engine"),
+            "engine_version": record.get("engine_version"),
+            "page_count": record.get("page_count"),
+            "token_estimate": record.get("token_estimate"),
+            "delivery": meta.get("delivery"),
+            "chunks": meta.get("chunks"),
+            "error": record.get("error"),
+            "warnings": meta.get("warnings") or [],
+            "extracted_md": record.get("extracted_md_path"),
+            "extracted_txt": record.get("extracted_txt_path"),
+            "original_path": record.get("original_path"),
+            "created_at": record.get("created_at"),
+            "updated_at": record.get("updated_at"),
+            "attached": bool(
+                self.current_session_id
+                and self.store.session_has_file(self.current_session_id, record.get("file_id"))
+            ),
+        }
+
+    def files_list(self):
+        return [self._file_summary(record) for record in self.store.list_uploaded_files()]
+
+    def file_info(self, file_id):
+        record = self.store.get_uploaded_file(file_id)
+        if record is None:
+            return {"ok": False, "error": "Unknown uploaded file."}
+        summary = self._file_summary(record)
+        try:
+            summary["chunk_count"] = len(self.store.list_file_chunks(file_id))
+        except Exception:
+            summary["chunk_count"] = 0
+        return {"ok": True, "file": summary}
+
+    def _emit_file_status(self, file_id, status=None, detail=None):
+        record = self.store.get_uploaded_file(file_id)
+        if record is None:
+            return
+        self._emit_event({
+            "type": "file_status",
+            "file_id": file_id,
+            "status": status or record.get("status"),
+            "detail": detail,
+            "file": self._file_summary(record),
+        })
+
+    def _process_upload_async(self, file_id):
+        def status_callback(status, record, detail=None):
+            self._emit_file_status(file_id, status, detail)
+
+        try:
+            process_file(
+                self.store, uploads_root_for(data_dir()), file_id,
+                config=load_file_config(self.store), status_callback=status_callback,
+            )
+        except Exception as exc:
+            self.store.update_uploaded_file(file_id, status="failed", error=str(exc))
+            self._emit_file_status(file_id, "failed", str(exc))
+        finally:
+            with self._file_lock:
+                self._file_threads.pop(file_id, None)
+
+    def _start_file_processing(self, file_id):
+        with self._file_lock:
+            existing = self._file_threads.get(file_id)
+            if existing is not None and existing.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._process_upload_async, args=(file_id,), daemon=True
+            )
+            self._file_threads[file_id] = thread
+            thread.start()
+
+    def _recover_uploaded_files(self):
+        try:
+            with self._file_lock:
+                cleanup_temp_uploads(uploads_root_for(data_dir()))
+            for record in self.store.list_recoverable_files():
+                original = Path(record.get("original_path") or "")
+                if original.is_file():
+                    self.store.update_uploaded_file(record["file_id"], status="processing")
+                    self._start_file_processing(record["file_id"])
+                else:
+                    self.store.update_uploaded_file(
+                        record["file_id"], status="failed", error="Original upload was not found on disk."
+                    )
+        except Exception:
+            pass
+
+    def upload_file(self, name, data_base64):
+        """Store an uploaded file and start automatic extraction in the background."""
+        config = load_file_config(self.store)
+        try:
+            data = decode_upload_base64(data_base64, config["max_upload_bytes"])
+            record = save_upload(self.store, uploads_root_for(data_dir()), name, data, config)
+        except FileProcessingError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": f"Upload failed: {exc}"}
+        file_id = record["file_id"]
+        if self.current_session_id:
+            self.store.attach_file_to_session(self.current_session_id, file_id)
+        summary = self._file_summary(record)
+        self._emit_file_status(file_id, record.get("status"))
+        if config.get("auto_extract") and record.get("status") not in ("ready", "failed"):
+            self._start_file_processing(file_id)
+        return {"ok": True, "file": summary, "duplicate": bool(record.get("duplicate"))}
+
+    def retry_file(self, file_id):
+        record = self.store.get_uploaded_file(file_id)
+        if record is None:
+            return {"ok": False, "error": "Unknown uploaded file."}
+        if not Path(record.get("original_path") or "").is_file():
+            return {"ok": False, "error": "Original upload was not found on disk."}
+        self.store.update_uploaded_file(file_id, status="processing", error=None)
+        self._start_file_processing(file_id)
+        return {"ok": True, "file": self._file_summary(self.store.get_uploaded_file(file_id))}
+
+    def file_attach(self, file_id):
+        record = self.store.get_uploaded_file(file_id)
+        if record is None:
+            return {"ok": False, "error": "Unknown uploaded file."}
+        if not self.current_session_id:
+            return {"ok": True, "attached": False, "note": "Will attach when a message is sent."}
+        self.store.attach_file_to_session(self.current_session_id, file_id)
+        return {"ok": True, "attached": True}
+
+    def file_detach(self, file_id):
+        if self.current_session_id:
+            try:
+                self.store.conn.execute(
+                    "DELETE FROM session_files WHERE session_id = ? AND file_id = ?",
+                    (self.current_session_id, file_id),
+                )
+                self.store.conn.commit()
+            except Exception:
+                pass
+        return {"ok": True}
+
+    def file_extracted(self, file_id, fmt="md"):
+        record = self.store.get_uploaded_file(file_id)
+        if record is None:
+            return {"ok": False, "error": "Unknown uploaded file."}
+        fmt = "txt" if str(fmt).lower() in ("txt", "text", "plain") else "md"
+        path = record.get("extracted_md_path") if fmt == "md" else record.get("extracted_txt_path")
+        if record.get("status") != "ready" or not path or not Path(path).is_file():
+            return {"ok": False, "error": record.get("error") or "Extraction is not ready."}
+        try:
+            content = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+        name = Path(record.get("original_name") or "document").stem + (".md" if fmt == "md" else ".txt")
+        return {
+            "ok": True, "content": content[:2_000_000], "format": fmt,
+            "filename": name, "truncated": len(content) > 2_000_000,
+            "file": self._file_summary(record),
+        }
+
+    def file_download(self, file_id, fmt="md"):
+        result = self.file_extracted(file_id, fmt)
+        if not result.get("ok"):
+            return result
+        return {
+            "ok": True, "filename": result["filename"], "content": result["content"],
+            "mime_type": "text/markdown" if result["format"] == "md" else "text/plain",
+        }
+
+    def file_open(self, file_id, which="original"):
+        record = self.store.get_uploaded_file(file_id)
+        if record is None:
+            return {"ok": False, "error": "Unknown uploaded file."}
+        if which in ("md", "markdown"):
+            path = record.get("extracted_md_path")
+        elif which in ("txt", "text"):
+            path = record.get("extracted_txt_path")
+        else:
+            path = record.get("original_path")
+        if not path or not Path(path).is_file():
+            return {"ok": False, "error": "File is not available."}
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(path)  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+            return {"ok": True, "path": path}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "path": path}
+
+    def list_runs(self, limit=50, session_id=None):
+        try:
+            return self.store.list_runs(limit=limit, session_id=session_id)
+        except Exception:
+            return []
+
+    def resume_run(self, run_id=None):
+        """Resume an interrupted or limit-stopped run from its last checkpoint."""
+        if self.agent_thread and self.agent_thread.is_alive():
+            return {"ok": False, "error": "Already running."}
+        if not self.connected:
+            return {"ok": False, "error": "Connect an AI provider first."}
+        run = self.store.get_run(run_id) if run_id else None
+        if run is None:
+            candidates = [r for r in self.store.list_runs(limit=20) if r.get("status") in ("recovering", "failed")]
+            candidates = [r for r in candidates if not r.get("session_id") or self.store.get_session(r["session_id"])]
+            run = candidates[0] if candidates else None
+        if run is None:
+            return {"ok": False, "error": "No unfinished run to resume."}
+        if run.get("session_id"):
+            self.current_session_id = run["session_id"]
+        else:
+            if not self.current_session_id:
+                self.current_session_id = self.new_session((run.get("request") or "Resumed")[:40])
+        sid = self.current_session_id
+        self._apply_session_workspace(self.store.get_session(sid))
+        self.api.api_key = self.api_key
+        self.api.base_url = self.base_url
+        fallback_api, fallback_model = self._build_fallback()
+        self.agent = Agent(
+            api=self.api,
+            project_folder=self.project_folder,
+            mode=self.mode,
+            model=run.get("model") or self.model,
+            store=self.store,
+            session_id=sid,
+            emit=lambda event: self._emit_event(event),
+            approval=self.approval,
+            persistent=self.persistent,
+            skill_manager=self.skill_manager,
+            subagent_manager=self._ensure_subagent_manager(),
+            ponytail_mode=self.ponytail_mode,
+            limits=self.execution_limits,
+            fallback_api=fallback_api,
+            fallback_model=fallback_model,
+            run_id=run["run_id"],
+            workspace_name=self.workspace_name,
+            workspace_id=self.current_workspace_id,
+            conversation_mode=self.conversation_mode,
+        )
+        self.agent_thread = threading.Thread(target=self.agent.resume, args=(run["run_id"],), daemon=True)
+        self.agent_thread.start()
+        return {"ok": True, "run_id": run["run_id"], "session": sid}
+
+    def steer_message(self, text):
+        """Inject a user message into the running agent loop."""
+        if self.agent is None or not (self.agent_thread and self.agent_thread.is_alive()):
+            return {"ok": False, "error": "No model is running."}
+        try:
+            ok = self.agent.steer(text)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if not ok:
+            return {"ok": False, "error": "Empty message."}
+        return {"ok": True}
 
     def _ensure_subagent_manager(self):
         if self.subagent_manager is None:
@@ -514,11 +990,13 @@ class Bridge:
                 self.api,
                 project_folder=self.project_folder,
                 emit=lambda event: self._emit_event(event),
+                skill_manager=self.skill_manager,
             )
             self.subagent_manager.recover_after_restart()
         else:
             self.subagent_manager.project_folder = self.project_folder
             self.subagent_manager.main_api = self.api
+            self.subagent_manager.skill_manager = self.skill_manager
         return self.subagent_manager
 
     def approve(self, call_id, allowed):
@@ -691,6 +1169,22 @@ class Bridge:
         manager = self._ensure_subagent_manager()
         return {"ok": True, "subagents": manager.list_subagents(), "usage": manager.usage_summary()}
 
+    def subagent_transcript(self, subagent_id):
+        manager = self._ensure_subagent_manager()
+        sub = manager.get_subagent(subagent_id)
+        if sub is None:
+            return {"ok": False, "error": "Unknown subagent."}
+        return {
+            "ok": True,
+            "subagent_id": sub.id,
+            "task": sub.task,
+            "status": sub.status,
+            "model": sub.actual_model or sub.requested_model or "",
+            "report": sub.result,
+            "errors": sub.errors,
+            "transcript": list(sub.transcript or []),
+        }
+
     def subagents_cancel(self, subagent_id):
         manager = self._ensure_subagent_manager()
         try:
@@ -756,6 +1250,15 @@ def main():
         bridge.stop()
         try:
             bridge.api.close()
+        except Exception:
+            pass
+        try:
+            if bridge._fallback_client is not None:
+                bridge._fallback_client.close()
+        except Exception:
+            pass
+        try:
+            cleanup_temp_uploads(uploads_root_for(data_dir()))
         except Exception:
             pass
         try:

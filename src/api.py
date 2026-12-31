@@ -13,8 +13,12 @@ from typing import Callable
 
 import httpx
 
+from execution import TEMPORARY_HTTP_STATUSES, backoff_delay, sleep_with_cancel
+
 DEFAULT_BASE_URL = "https://ai.callen.page/v1"
 MAX_429_RETRIES = 2
+MAX_TRANSIENT_RETRIES = 2
+RETRY_BASE_DELAY = 0.5
 # A model stuck in a text loop repeats the same short phrase many times.
 TEXT_LOOP_NGRAM = 5
 TEXT_LOOP_REPEATS = 6
@@ -144,6 +148,10 @@ class ApiClient:
         self.timeout = timeout
         self._client = httpx.Client(base_url=self._base_url, timeout=timeout)
         self._current_response: httpx.Response | None = None
+        # Non-breaking side channel used by the agent execution loop.
+        self.last_finish_reason: str | None = None
+        self.last_stream_complete: bool = True
+        self.retry_base_delay: float = RETRY_BASE_DELAY
 
     @property
     def base_url(self) -> str:
@@ -235,8 +243,11 @@ class ApiClient:
         if extra:
             payload.update(extra)
 
+        self.last_finish_reason = None
+        self.last_stream_complete = False
         last_error: Exception | None = None
-        for attempt in range(MAX_429_RETRIES + 1):
+        max_retries = max(MAX_429_RETRIES, MAX_TRANSIENT_RETRIES)
+        for attempt in range(max_retries + 1):
             if should_cancel and should_cancel():
                 raise ApiError(None, "Request cancelled.")
             try:
@@ -251,10 +262,14 @@ class ApiClient:
                             raise ApiError(403, "Forbidden: access denied.")
                         if resp.status_code == 429:
                             retry_after = resp.headers.get("Retry-After")
-                            delay = float(retry_after) if retry_after else (1.0 if attempt == 0 else 2.0)
-                            if attempt < MAX_429_RETRIES:
+                            delay = (
+                                float(retry_after) if retry_after
+                                else backoff_delay(attempt, self.retry_base_delay)
+                            )
+                            if attempt < max_retries:
                                 on_event({"type": "rate_limited", "retry_after": delay})
-                                time.sleep(delay)
+                                if sleep_with_cancel(min(delay, 60.0), should_cancel):
+                                    raise ApiError(None, "Request cancelled.")
                                 continue
                             raise ApiError(
                                 429,
@@ -265,23 +280,36 @@ class ApiClient:
                             message = f"API error {resp.status_code}"
                             if detail:
                                 message += f": {detail}"
-                            raise ApiError(resp.status_code, message)
+                            exc = ApiError(resp.status_code, message)
+                            if resp.status_code in TEMPORARY_HTTP_STATUSES and attempt < max_retries:
+                                delay = backoff_delay(attempt, self.retry_base_delay)
+                                on_event({
+                                    "type": "retrying",
+                                    "message": "Temporary server error, retrying",
+                                    "retry_after": delay,
+                                })
+                                if sleep_with_cancel(delay, should_cancel):
+                                    raise ApiError(None, "Request cancelled.") from exc
+                                continue
+                            raise exc
                         return self._consume_stream(resp, on_event, should_cancel)
                     finally:
                         self._current_response = None
             except ApiError:
                 raise
-            except (httpx.ConnectError, httpx.ReadTimeout, httpx.NetworkError) as exc:
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
                 if should_cancel and should_cancel():
                     raise ApiError(None, "Request cancelled.") from exc
                 last_error = exc
-                if attempt < MAX_429_RETRIES:
+                if attempt < max_retries:
+                    delay = backoff_delay(attempt, self.retry_base_delay)
                     on_event({
                         "type": "retrying",
                         "message": "Connection problem, retrying",
-                        "retry_after": 1.0 + attempt,
+                        "retry_after": delay,
                     })
-                    time.sleep(1.0 + attempt)
+                    if sleep_with_cancel(delay, should_cancel):
+                        raise ApiError(None, "Request cancelled.") from exc
                     continue
                 raise ApiError(None, f"Unable to reach the API: {exc}") from exc
             except httpx.HTTPError as exc:
@@ -306,6 +334,9 @@ class ApiClient:
         usage: dict | None = None
         pending: dict[int, dict] = {}
         cancelled = False
+        finish_reason: str | None = None
+        saw_done = False
+        interrupted = False
 
         try:
             for raw in resp.iter_lines():
@@ -323,6 +354,7 @@ class ApiClient:
                 if not data:
                     continue
                 if data == "[DONE]":
+                    saw_done = True
                     break
                 try:
                     chunk = json.loads(data)
@@ -335,6 +367,8 @@ class ApiClient:
                 for choice in chunk.get("choices") or []:
                     if not isinstance(choice, dict):
                         continue
+                    if choice.get("finish_reason"):
+                        finish_reason = str(choice.get("finish_reason"))
                     delta = choice.get("delta") or {}
                     thinking = _thinking_delta(delta)
                     if thinking:
@@ -367,6 +401,13 @@ class ApiClient:
                                 entry["name"] += name
                         if func.get("arguments"):
                             entry["arguments"] += func["arguments"]
+        except httpx.HTTPError:
+            # A dropped connection mid-stream is not a cancelled run: keep the
+            # partial text already received so the agent can continue.
+            if should_cancel and should_cancel():
+                cancelled = True
+            else:
+                interrupted = True
         except Exception:
             # Closing the response to stop a run interrupts the read. Keep the
             # text already streamed instead of treating it as a network failure.
@@ -376,7 +417,13 @@ class ApiClient:
 
         if should_cancel and should_cancel():
             cancelled = True
-        if not cancelled:
+        self.last_finish_reason = "cancelled" if cancelled else finish_reason
+        self.last_stream_complete = bool(
+            not cancelled and not interrupted and (saw_done or finish_reason is not None)
+        )
+        truncated = finish_reason == "length"
+        # Never surface partially generated tool calls after a truncated stream.
+        if not cancelled and not truncated:
             base_id = int(time.time() * 1000)
             for index in sorted(pending):
                 entry = pending[index]
@@ -411,9 +458,12 @@ class ApiClient:
         content_parts: list[str] = []
         calls: list[dict] = []
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+        finish_reason = None
         for choice in data.get("choices") or []:
             if not isinstance(choice, dict):
                 continue
+            if choice.get("finish_reason"):
+                finish_reason = str(choice.get("finish_reason"))
             message = choice.get("message") or {}
             thinking = _thinking_delta(message)
             if thinking:
@@ -440,6 +490,9 @@ class ApiClient:
                         "arguments": func.get("arguments") or "",
                     }
                 )
-        for call in calls:
-            on_event({"type": "tool_call", "call": call})
+        self.last_finish_reason = finish_reason
+        self.last_stream_complete = True
+        if finish_reason != "length":
+            for call in calls:
+                on_event({"type": "tool_call", "call": call})
         return "".join(content_parts) or None, usage

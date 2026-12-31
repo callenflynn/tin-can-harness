@@ -17,8 +17,9 @@ import time
 import uuid
 from typing import Callable
 
-from agent import Agent
+from agent import Agent, FILE_TOOL_NAMES, SKILL_TOOL_NAMES
 from api import ApiClient, reasoning_parameter_for, REASONING_LEVELS
+from context import ContextManager, READ_ONLY_CONTEXT_TOOLS
 from store import Store
 
 DEFAULT_MAX_CONCURRENT = 3
@@ -49,6 +50,7 @@ class Subagent:
         max_steps: int,
         requested_model: str | None,
         status: str = "pending",
+        file_ids: list[str] | None = None,
     ):
         self.id = subagent_id
         self.task = task
@@ -58,6 +60,7 @@ class Subagent:
         self.tools = list(tools)
         self.max_steps = max_steps
         self.requested_model = requested_model
+        self.file_ids = list(file_ids or [])
         self.status = status
         self.started_at = None
         self.finished_at = None
@@ -74,6 +77,12 @@ class Subagent:
         self.actual_reasoning = None
         self._thread = None
         self.agent = None
+        self.transcript = []
+        self.last_output = ""
+        self.completed_work = []
+        self.decisions = []
+        self.remaining_work = []
+        self.references = []
 
     def to_dict(self) -> dict:
         return {
@@ -99,6 +108,8 @@ class Subagent:
             "errors": self.errors,
             "actual_model": self.actual_model,
             "actual_reasoning": self.actual_reasoning,
+            "last_output": self.last_output,
+            "file_ids": self.file_ids,
         }
 
     def report(self) -> dict:
@@ -119,6 +130,10 @@ class Subagent:
             },
             "limitations": self.limitations,
             "errors": self.errors,
+            "completed_work": list(self.completed_work),
+            "decisions": list(self.decisions),
+            "remaining_work": list(self.remaining_work),
+            "references": list(self.references),
         }
 
 
@@ -193,12 +208,14 @@ class SubagentManager:
         project_folder: str = "",
         emit: Callable[[dict], None] | None = None,
         api_factory: Callable[..., ApiClient] | None = None,
+        skill_manager=None,
     ):
         self.store = store
         self.main_api = main_api
         self.project_folder = project_folder
         self.emit = emit or (lambda event: None)
         self.api_factory = api_factory
+        self.skill_manager = skill_manager
         self._subagents: dict[str, Subagent] = {}
         self._lock = threading.Lock()
         self._config = self._load_config()
@@ -399,6 +416,7 @@ class SubagentManager:
         main_base_url: str,
         main_api_key: str | None,
         output_format: str = "report",
+        file_ids: list[str] | None = None,
     ) -> Subagent:
         if not isinstance(task, str) or not task.strip():
             raise SubagentError("A subagent task is required.")
@@ -417,6 +435,7 @@ class SubagentManager:
             tools=tool_names,
             max_steps=steps,
             requested_model=model,
+            file_ids=list(file_ids or []),
         )
         with self._lock:
             self._subagents[subagent.id] = subagent
@@ -476,22 +495,66 @@ class SubagentManager:
         model_config = subagent.model_config
         emit_events = []
 
+        def _one_line(text: str, limit: int = 110) -> str:
+            line = str(text or "").strip().splitlines()[0] if str(text or "").strip() else ""
+            return line[:limit]
+
         def on_event(event: dict) -> None:
             emit_events.append(event)
+            kind = event.get("type")
+            if kind == "assistant_message":
+                content = event.get("content") or ""
+                thinking = event.get("thinking") or ""
+                calls = [
+                    ((c.get("name") or "tool") + " " + _one_line(c.get("arguments") or "", 80)).strip()
+                    for c in (event.get("tool_calls") or []) if isinstance(c, dict)
+                ]
+                if content.strip() or thinking.strip() or calls:
+                    subagent.transcript.append({
+                        "role": "assistant",
+                        "text": content,
+                        "thinking": thinking,
+                        "tool_calls": calls,
+                    })
+                if content.strip():
+                    subagent.last_output = _one_line(content)
+            elif kind == "tool_call_line":
+                call = event.get("call") or {}
+                subagent.last_output = _one_line((call.get("name") or "tool") + " " + (call.get("arguments") or ""), 110)
+            elif kind == "tool_result":
+                result = str(event.get("result") or "")
+                subagent.last_output = _one_line((event.get("name") or "tool") + ": " + result, 110)
+                subagent.transcript.append({
+                    "role": "tool",
+                    "name": event.get("name") or "tool",
+                    "text": result,
+                })
+            elif kind == "error":
+                message = event.get("message") or "Error"
+                subagent.last_output = _one_line(message, 110)
+                subagent.transcript.append({"role": "error", "text": message})
             self.emit({"type": "subagent_event", "subagent_id": subagent.id, "event": event})
 
-        system_prompt = (
-            "You are a subagent working independently on an assigned task inside a project folder.\n"
-            "You are NOT the primary agent. You do not have access to the main conversation.\n"
-            "Complete only the assigned task and produce a concise report. Do not ask the user questions;\n"
-            "work autonomously. If you cannot complete the task, explain why in your report.\n"
-            "Available tools: " + ", ".join(subagent.tools) + ".\n"
-            "Subagents never run destructive or system-changing commands, and never read credentials.\n"
-            "Report findings as a short summary with any concrete recommendations."
+        # Each subagent gets its own compact context index, never the main
+        # agent's conversation. It can activate skills and references itself.
+        data_dir = getattr(self.skill_manager, "data_dir", None) or getattr(self.store, "directory", None)
+        context = ContextManager(
+            self.project_folder,
+            data_dir=data_dir,
+            skill_manager=self.skill_manager,
+        )
+        delegated_tools = list(subagent.tools) + sorted(READ_ONLY_CONTEXT_TOOLS) + sorted(FILE_TOOL_NAMES)
+        if self.skill_manager is not None:
+            delegated_tools += sorted(SKILL_TOOL_NAMES)
+        system_prompt = context.subagent_prompt(subagent.task, delegated_tools)
+        system_prompt += (
+            "\n\nWhen you finish, return a concise report with: findings, completed work, "
+            "important decisions, relevant file paths, remaining work, and needed references."
         )
         user_prompt = subagent.task
         if subagent.context:
             user_prompt += "\n\nRelevant context:\n" + subagent.context
+        subagent.transcript.append({"role": "user", "text": user_prompt})
 
         # Build the ordered model chain: requested/default first, then the
         # configured fallback, so a failed model can be retried on a fallback.
@@ -525,11 +588,13 @@ class SubagentManager:
                     emit=on_event,
                     approval="Auto",
                     persistent=False,
-                    skill_manager=None,
-                    allowed_tools=subagent.tools,
+                    skill_manager=self.skill_manager,
+                    allowed_tools=delegated_tools,
                     max_steps=subagent.max_steps,
                     system_prompt=system_prompt,
                     subagent=True,
+                    file_ids=subagent.file_ids,
+                    file_store=self.store,
                 )
                 last_agent = agent
                 subagent.agent = agent
@@ -554,6 +619,23 @@ class SubagentManager:
                 subagent.result = last_agent.final_content
                 subagent.summary = (last_agent.final_content or "")[:500]
                 subagent.errors.extend(last_agent.errors)
+                tool_names = []
+                for entry in getattr(last_agent, "_completed_tools", []):
+                    name = entry.get("name")
+                    if name in ("write_file", "edit_file") and name not in tool_names:
+                        tool_names.append(name)
+                subagent.completed_work = tool_names
+                subagent.references = last_agent.context.active_ids()[:20]
+                changes = []
+                for entry in getattr(last_agent, "_completed_tools", []):
+                    result_text = str(entry.get("result") or "")
+                    if entry.get("name") in ("write_file", "edit_file"):
+                        first_line = result_text.splitlines()[0] if result_text else ""
+                        if first_line and first_line not in changes:
+                            changes.append(first_line)
+                subagent.decisions = changes[:10]
+                if last_agent.status == "failed" or not last_agent.final_content:
+                    subagent.remaining_work = ["Task did not reach a final answer."]
             subagent.actual_model = active_model_config["model"]
             if subagent.errors:
                 subagent.status = "failed"

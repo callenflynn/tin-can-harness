@@ -1,0 +1,41 @@
+Tin Can by CAL AI
+Copyright 2026 Callen Flynn
+
+This product includes third-party software distributed under the Apache
+License, Version 2.0. The components are listed below with their
+attribution notices. Full license texts are available from the upstream
+projects and from the Apache Software Foundation:
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Apache License, Version 2.0 is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either
+express or implied. See the Apache License, Version 2.0 for the specific
+language governing permissions and limitations under the License.
+
+========================================================================
+
+DOMPurify 3.1.6
+----------------
+Copyright (c) Cure53 and other contributors
+Release license: Apache License 2.0 and Mozilla Public License 2.0
+Project: https://github.com/cure53/DOMPurify
+Bundled at: src/ui/vendor/dompurify.min.js
+
+========================================================================
+
+cryptography 51.0.1
+-------------------
+Copyright (c) Individual contributors (PyCA Cryptography)
+Release license: Apache License 2.0 OR BSD 3-Clause
+Project: https://github.com/pyca/cryptography
+Used as a transitive dependency of keyring via SecretStorage.
+
+========================================================================
+
+packaging 26.4
+--------------
+Copyright (c) Donald Stufft and individual contributors
+Release license: Apache License 2.0 OR BSD 2-Clause
+Project: https://github.com/pypa/packaging
+Used as a transitive dependency of pytest and QtPy.

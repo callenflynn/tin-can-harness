@@ -52,19 +52,35 @@ def is_credential_file(name: str) -> bool:
     return False
 
 
-def resolve_path(project_folder: str, rel_path: str) -> str:
-    """Resolve rel_path inside project_folder, rejecting escapes and symlink escapes."""
+def resolve_path(project_folder: str, rel_path: str, allow_external: bool = False) -> str:
+    """Resolve a tool path.
+
+    Relative paths resolve inside the attached workspace and cannot escape it.
+    Explicit absolute or ~/ paths are allowed only when allow_external is set
+    (used by the agent for user-requested paths); otherwise they are rejected.
+    """
+    raw = rel_path if isinstance(rel_path, str) else ""
+    if "\x00" in raw:
+        raise ToolError("Path contains an invalid character.")
+    if allow_external and (os.path.isabs(raw) or raw == "~" or raw.startswith("~/")):
+        return os.path.realpath(os.path.expanduser(raw))
+    if not project_folder:
+        if allow_external:
+            raise ToolError(
+                "No workspace is attached. Provide an explicit absolute path or a ~/ path."
+            )
+        raise ToolError("No workspace is attached.")
     base = os.path.realpath(project_folder)
     if not os.path.isdir(base):
-        raise ToolError(f"Project folder does not exist: {project_folder}")
-    target = os.path.realpath(os.path.join(base, rel_path))
+        raise ToolError(f"Workspace folder does not exist or is not accessible: {project_folder}")
+    target = os.path.realpath(os.path.join(base, raw or "."))
     if target != base and not target.startswith(base + os.sep):
         raise PathEscapeError(rel_path)
     return target
 
 
-def list_dir(project_folder: str, rel_path: str = "") -> list[dict]:
-    target = resolve_path(project_folder, rel_path)
+def list_dir(project_folder: str, rel_path: str = "", allow_external: bool = False) -> list[dict]:
+    target = resolve_path(project_folder, rel_path, allow_external=allow_external)
     if not os.path.isdir(target):
         raise ToolError(f"Not a directory: {rel_path or '.'}")
     entries: list[dict] = []
@@ -85,13 +101,17 @@ def list_dir(project_folder: str, rel_path: str = "") -> list[dict]:
     return entries
 
 
-def read_file(project_folder: str, rel_path: str) -> dict:
-    target = resolve_path(project_folder, rel_path)
+def read_file(project_folder: str, rel_path: str, allow_external: bool = False) -> dict:
+    target = resolve_path(project_folder, rel_path, allow_external=allow_external)
     if not os.path.isfile(target):
         raise ToolError(f"Not a file: {rel_path}")
-    if os.path.islink(target) and not os.path.realpath(target).startswith(
-        os.path.realpath(project_folder) + os.sep
-    ) and os.path.realpath(target) != os.path.realpath(project_folder):
+    base = os.path.realpath(project_folder) if project_folder else ""
+    if (
+        base
+        and os.path.islink(target)
+        and not os.path.realpath(target).startswith(base + os.sep)
+        and os.path.realpath(target) != base
+    ):
         raise PathEscapeError(rel_path)
     try:
         with open(target, "rb") as f:
@@ -110,8 +130,9 @@ def read_file(project_folder: str, rel_path: str) -> dict:
     return {"text": text, "credential": is_credential_file(os.path.basename(target))}
 
 
-def search(project_folder: str, pattern: str, rel_path: str = "") -> list[dict]:
-    target = resolve_path(project_folder, rel_path)
+def search(project_folder: str, pattern: str, rel_path: str = "", allow_external: bool = False) -> list[dict]:
+    target = resolve_path(project_folder, rel_path, allow_external=allow_external)
+    search_root = os.path.realpath(project_folder) if project_folder else target
     if os.path.isfile(target):
         files = [target]
     elif os.path.isdir(target):
@@ -143,7 +164,7 @@ def search(project_folder: str, pattern: str, rel_path: str = "") -> list[dict]:
             if regex.search(line):
                 matches.append(
                     {
-                        "file": os.path.relpath(path, os.path.realpath(project_folder)),
+                        "file": os.path.relpath(path, search_root),
                         "line": lineno,
                         "text": line[:200],
                     }
@@ -160,9 +181,12 @@ def _diff_lines(old_text: str, new_text: str) -> str:
     return "".join(diff)
 
 
-def write_file(project_folder: str, rel_path: str, content: str) -> dict:
-    target = resolve_path(project_folder, rel_path)
-    base = os.path.realpath(project_folder)
+def write_file(project_folder: str, rel_path: str, content: str, allow_external: bool = False) -> dict:
+    target = resolve_path(project_folder, rel_path, allow_external=allow_external)
+    base = os.path.realpath(project_folder) if project_folder else ""
+    parent = os.path.dirname(target)
+    if not os.path.isdir(parent):
+        raise ToolError(f"Directory does not exist: {parent}")
     old_text = ""
     if os.path.exists(target):
         with open(target, "r", encoding="utf-8", errors="replace") as f:
@@ -171,7 +195,7 @@ def write_file(project_folder: str, rel_path: str, content: str) -> dict:
     return {
         "rel_path": rel_path,
         "target": target,
-        "inside_project": target == base or target.startswith(base + os.sep),
+        "inside_project": bool(base) and (target == base or target.startswith(base + os.sep)),
         "old_text": old_text,
         "new_text": content,
         "diff": diff,
@@ -179,9 +203,9 @@ def write_file(project_folder: str, rel_path: str, content: str) -> dict:
     }
 
 
-def edit_file(project_folder: str, rel_path: str, old_str: str, new_str: str) -> dict:
-    target = resolve_path(project_folder, rel_path)
-    base = os.path.realpath(project_folder)
+def edit_file(project_folder: str, rel_path: str, old_str: str, new_str: str, allow_external: bool = False) -> dict:
+    target = resolve_path(project_folder, rel_path, allow_external=allow_external)
+    base = os.path.realpath(project_folder) if project_folder else ""
     if not os.path.isfile(target):
         raise ToolError(f"Not a file: {rel_path}")
     with open(target, "r", encoding="utf-8", errors="replace") as f:
@@ -196,7 +220,7 @@ def edit_file(project_folder: str, rel_path: str, old_str: str, new_str: str) ->
     return {
         "rel_path": rel_path,
         "target": target,
-        "inside_project": target == base or target.startswith(base + os.sep),
+        "inside_project": bool(base) and (target == base or target.startswith(base + os.sep)),
         "old_text": text,
         "new_text": new_text,
         "diff": diff,
@@ -204,15 +228,15 @@ def edit_file(project_folder: str, rel_path: str, old_str: str, new_str: str) ->
     }
 
 
-def apply_write(project_folder: str, rel_path: str, content: str) -> str:
-    target = resolve_path(project_folder, rel_path)
+def apply_write(project_folder: str, rel_path: str, content: str, allow_external: bool = False) -> str:
+    target = resolve_path(project_folder, rel_path, allow_external=allow_external)
     with open(target, "w", encoding="utf-8") as f:
         f.write(content)
     return target
 
 
-def apply_edit(project_folder: str, rel_path: str, old_str: str, new_str: str) -> str:
-    target = resolve_path(project_folder, rel_path)
+def apply_edit(project_folder: str, rel_path: str, old_str: str, new_str: str, allow_external: bool = False) -> str:
+    target = resolve_path(project_folder, rel_path, allow_external=allow_external)
     with open(target, "r", encoding="utf-8", errors="replace") as f:
         text = f.read()
     count = text.count(old_str)
@@ -225,18 +249,23 @@ def apply_edit(project_folder: str, rel_path: str, old_str: str, new_str: str) -
 
 class Command:
     def __init__(self, project_folder: str, command: str):
-        self.project_folder = os.path.realpath(project_folder)
+        self.project_folder = os.path.realpath(project_folder) if project_folder else ""
         self.command = command
         self.proc: subprocess.Popen[str] | None = None
         self.output = ""
         self.returncode: int | None = None
 
     def run(self, timeout: float = COMMAND_TIMEOUT) -> dict:
+        if self.project_folder and not os.path.isdir(self.project_folder):
+            raise ToolError(
+                f"Workspace folder does not exist or is not accessible: {self.project_folder}"
+            )
+        workdir = self.project_folder or str(Path.home())
         try:
             self.proc = subprocess.Popen(
                 self.command,
                 shell=True,
-                cwd=self.project_folder,
+                cwd=workdir,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -264,7 +293,7 @@ class Command:
             self.output = self.output[:OUTPUT_CAP] + "\n[output truncated]"
         return {
             "command": self.command,
-            "folder": os.path.relpath(self.project_folder),
+            "folder": self.project_folder or workdir,
             "output": self.output,
             "returncode": self.returncode,
         }

@@ -38,27 +38,45 @@ const providerSaveBtn = $('providerSaveBtn');
 const customBaseUrl = $('customBaseUrl');
 const customModelName = $('customModelName');
 
+
+// I give up, Big John can you or your agent finish labeling these? 
+// thanks, Cal
+
 const state = {
   proMode: false,
   drawerOpen: false,
   inspectorTab: 'files',
   mode: 'Plan', // Plan | Build (backend uses Plan | Act)
   perms: 'Smart', // Manual | Smart | Auto
-  persistent: false,
-  autoUpdateSkills: true,
-  onboardingDone: false,
-  model: '',
-  models: [],
-  baseUrl: '',
-  provider: '',
-  connected: false,
-  keyringAvailable: null,
-  keyringMessage: null,
-  theme: 'ember',
-  titlebar: true, // true = OS titlebar shown, false = borderless window with in-app controls
-  projectPath: '',
-  gitBranch: '',
+  persistent: false, // continues to work nonstop
+  autoUpdateSkills: true, // update skills automatically from remote source
+  onboardingDone: false, // onboarding and setup
+  model: '',// current selected model
+  models: [], // available models
+  baseUrl: '', // base URL for API requests
+  provider: '', //provider name
+  connected: false, // connected to the provider
+  keyringAvailable: null, // whether the OS keyring is available
+  keyringMessage: null, 
+  theme: 'ember', // theme
+  titlebar: true, // os titlebar
+  projectPath: '', // active workspace path (empty for general conversations)
+  workspaceId: '',
+  workspaceName: '',
+  conversationMode: 'general',
+  workspaces: [],
+  gitBranch: '', // current git branch for project
   attachments: [],
+  uploads: [],
+  fileConfig: {},
+  uploadModalFileId: null,
+  uploadModalFormat: 'md',
+  queue: [],
+  runStatus: 'idle',
+  resumableRunId: null,
+  leftSidebarOpen: true,
+  subagentsBarOpen: false,
+  subagentModalId: null,
   sessions: [],
   activeSessionId: null,
   messages: [],
@@ -70,6 +88,7 @@ const state = {
   openTools: new Set(),
   openToolGroups: new Set(),
   openThinking: new Set(),
+  openWork: new Set(),
   openFolders: new Set(),
   sessionTokens: 0,
   cost: 0,
@@ -96,7 +115,7 @@ const state = {
 };
 
 const PROVIDER_META = {
-  'cal-ai': {
+  'cal-ai': { // THE GOATTTTTTTTTTT!!!!!
     title: 'CAL AI',
     base: 'https://ai.callen.page/v1',
     needsKey: true,
@@ -104,7 +123,7 @@ const PROVIDER_META = {
     placeholder: 'Enter your CAL AI API key',
     note: 'The key is verified with GET /models and stored in your OS keyring.',
   },
-  'local/ollama': {
+  'local/ollama': { // for beefy pcs
     title: 'Local (Ollama)',
     base: 'http://localhost:11434/v1',
     needsKey: false,
@@ -112,7 +131,7 @@ const PROVIDER_META = {
     placeholder: 'Leave empty',
     note: 'Checks GET /models on your local Ollama server. No key is needed.',
   },
-  openai: {
+  openai: { /// lol chatgpt nerds
     title: 'OpenAI',
     base: 'https://api.openai.com/v1',
     needsKey: true,
@@ -120,7 +139,7 @@ const PROVIDER_META = {
     placeholder: 'sk-...',
     note: 'The key is verified with GET /models and stored in your OS keyring.',
   },
-  anthropic: {
+  anthropic: { // poopoo anti-fun guys
     title: 'Anthropic',
     base: 'https://api.anthropic.com/v1',
     needsKey: true,
@@ -136,7 +155,7 @@ const PROVIDER_META = {
     placeholder: 'Enter z.ai API key',
     note: 'The key is verified with GET /models and stored in your OS keyring.',
   },
-  kimi: {
+  kimi: { // KIMI THE GOATTTTT
     title: 'Kimi / Moonshot',
     base: 'https://api.moonshot.ai/v1',
     needsKey: true,
@@ -368,9 +387,43 @@ function ensureStreaming() {
       thinkingActive: false,
       thinkingStart: null,
       thinkingMs: 0,
+      workStart: null,
+      workEnd: null,
     });
   }
   return state.streamingMsg;
+}
+
+// Marks the start of a stretch of work (thinking or tool calls) on a message.
+function markWork(msg) {
+  if (!msg || msg.workStart) return;
+  msg.workStart = Date.now();
+}
+
+function formatDuration(ms) {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return seconds + (seconds === 1 ? ' second' : ' seconds');
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  let out = minutes + (minutes === 1 ? ' minute' : ' minutes');
+  if (rest) out += ' ' + rest + (rest === 1 ? ' second' : ' seconds');
+  return out;
+}
+
+function formatClock(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}
+
+// Finds the assistant message that owns a given tool call.
+function findMsgOfTool(toolId) {
+  for (const msg of state.messages) {
+    if (msg.role !== 'assistant' || !msg.tools) continue;
+    if (msg.tools.some((t) => t.id === toolId)) return msg;
+  }
+  return null;
 }
 
 function ensureTool(call, msg) {
@@ -400,6 +453,8 @@ function ensureTool(call, msg) {
     arguments: call && call.arguments !== undefined ? call.arguments : '',
     result: null,
     approval: null,
+    startedAt: Date.now(),
+    endedAt: null,
   };
   target.tools.push(tool);
   return tool;
@@ -409,6 +464,7 @@ function finalizeStreaming() {
   if (state.streamingMsg && state.streamingMsg.streaming) {
     state.streamingMsg.streaming = false;
     finishThinking(state.streamingMsg);
+    if (state.streamingMsg.workStart) state.streamingMsg.workEnd = Date.now();
   }
   state.streamingMsg = null;
 }
@@ -423,6 +479,44 @@ function thinkingSeconds(msg) {
   if (msg.thinkingMs) return Math.max(1, Math.round(msg.thinkingMs / 1000));
   if (msg.thinkingActive && msg.thinkingStart) return Math.max(1, Math.round((Date.now() - msg.thinkingStart) / 1000));
   return 0;
+}
+
+const BRAIN_SVG = '<svg class="work-brain" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3A3.5 3.5 0 0 0 6 6.5a3 3 0 0 0-1 5.8A3 3 0 0 0 6.5 18a3 3 0 0 0 6 0V4.5A1.5 1.5 0 0 0 11 3z"/><path d="M14.5 3A3.5 3.5 0 0 1 18 6.5a3 3 0 0 1 1 5.8A3 3 0 0 1 17.5 18a3 3 0 0 1-6 0"/><path d="M9.5 8.5h-1M14.5 8.5h1"/></svg>';
+
+// Folds a turn's thinking + tool calls into one collapsible row that sits
+// above the final answer, so the work does not push the reply off screen.
+function buildWorkBlock(turn, nodes) {
+  const key = 'w' + turn.userIndex;
+  const details = document.createElement('details');
+  details.className = 'work-block';
+  details.open = state.openWork.has(key);
+
+  const summary = document.createElement('summary');
+  summary.className = 'work-summary';
+  const label = document.createElement('span');
+  label.className = 'work-label';
+  label.innerHTML = BRAIN_SVG;
+  const ms = turn.end && turn.start ? Math.max(0, turn.end - turn.start) : 0;
+  label.appendChild(document.createTextNode(ms ? 'Worked for ' + formatDuration(ms) : 'Worked'));
+  const meta = document.createElement('span');
+  meta.className = 'work-meta';
+  meta.textContent = details.open ? 'hide' : 'show';
+  summary.appendChild(label);
+  summary.appendChild(meta);
+  summary.addEventListener('click', (event) => {
+    event.preventDefault();
+    details.open = !details.open;
+    if (details.open) state.openWork.add(key);
+    else state.openWork.delete(key);
+    meta.textContent = details.open ? 'hide' : 'show';
+  });
+
+  const body = document.createElement('div');
+  body.className = 'work-body';
+  for (const node of nodes) body.appendChild(node);
+  details.appendChild(summary);
+  details.appendChild(body);
+  return details;
 }
 
 function buildThinkingBlock(msg, msgIndex) {
@@ -451,6 +545,12 @@ function buildThinkingBlock(msg, msgIndex) {
   meta.className = 'thinking-meta';
   meta.textContent = msg.thinkingActive ? 'live' : (details.open ? 'hide' : 'show');
   summary.appendChild(label);
+  if (msg.thinkingStart) {
+    const stamp = document.createElement('span');
+    stamp.className = 'tool-time';
+    stamp.textContent = formatClock(msg.thinkingStart);
+    summary.appendChild(stamp);
+  }
   summary.appendChild(meta);
   summary.addEventListener('click', (event) => {
     event.preventDefault();
@@ -472,6 +572,7 @@ function reconstructMessages(rows) {
   const out = [];
   const byId = {};
   let tokens = 0;
+  const stampOf = (row) => (row && row.created_at ? row.created_at * 1000 : 0);
   for (const row of rows || []) {
     if (row.usage && typeof row.usage.total_tokens === 'number') {
       tokens = Math.max(tokens, row.usage.total_tokens);
@@ -481,11 +582,11 @@ function reconstructMessages(rows) {
       continue;
     }
     if (row.role === 'user') {
-      out.push({ role: 'user', text: row.content || '' });
+      out.push({ role: 'user', text: row.content || '', createdAt: stampOf(row) });
       continue;
     }
     if (row.role === 'assistant') {
-      const msg = { role: 'assistant', text: row.content || '', thinking: row.thinking || '', tools: [], streaming: false };
+      const msg = { role: 'assistant', text: row.content || '', thinking: row.thinking || '', tools: [], streaming: false, createdAt: stampOf(row) };
       for (const call of row.tool_calls || []) {
         const tool = {
           id: call.id || newToolId(),
@@ -494,6 +595,8 @@ function reconstructMessages(rows) {
           arguments: call.arguments || '',
           result: null,
           approval: null,
+          startedAt: stampOf(row),
+          endedAt: null,
         };
         msg.tools.push(tool);
         byId[tool.id] = tool;
@@ -515,6 +618,7 @@ function reconstructMessages(rows) {
         byId[tool.id] = tool;
       }
       tool.result = row.content || '';
+      tool.endedAt = stampOf(row);
     }
   }
   return { messages: out, tokens };
@@ -538,7 +642,14 @@ function renderSessions() {
     const time = document.createElement('span');
     time.className = 'session-time';
     time.textContent = relativeTime(session.updated_at);
+    const kind = document.createElement('span');
+    kind.className = 'session-kind' + (session.workspace_id ? ' project' : '');
+    kind.textContent = session.workspace_id ? 'Project' : 'General';
+    kind.title = session.workspace_id
+      ? 'Project workspace: ' + (session.workspace_name || session.workspace_root || '')
+      : 'General conversation';
     btn.appendChild(title);
+    btn.appendChild(kind);
     btn.appendChild(time);
     btn.addEventListener('click', () => {
       closeMobileSidebar();
@@ -607,6 +718,7 @@ async function confirmDeleteSession() {
     state.streamingMsg = null;
     state.openTools = new Set();
     state.openThinking = new Set();
+    state.openWork = new Set();
     state.sessionTokens = 0;
     state.cost = 0;
     state.pendingApproval = false;
@@ -618,15 +730,15 @@ async function confirmDeleteSession() {
 }
 
 function renderOnboarding() {
-  const folderDone = !!state.projectPath;
+  const folderDone = !!(state.workspaceId && state.projectPath);
   const modelDone = !!state.model && !!state.connected;
 
   $('stepFolder').classList.toggle('done', folderDone);
-  $('stepFolderNum').textContent = folderDone ? '✓' : '1';
+  $('stepFolderNum').textContent = folderDone ? '✓' : '–';
   $('stepFolderDesc').textContent = folderDone
-    ? 'Mounted ' + state.projectPath
-    : 'So Cal AI can read and edit your files safely.';
-  $('stepFolderAct').textContent = folderDone ? 'Mounted' : 'Choose';
+    ? 'Attached workspace: ' + (state.workspaceName || state.projectPath)
+    : 'General chat ready without a folder. Attach a workspace only when you need project files.';
+  $('stepFolderAct').textContent = folderDone ? 'Change' : 'Workspace';
 
   $('stepModel').classList.toggle('done', modelDone);
   $('stepModelNum').textContent = modelDone ? '✓' : '2';
@@ -652,6 +764,12 @@ function buildToolCard(msgIndex, toolIndex) {
   const meta = document.createElement('span');
   meta.textContent = toolMeta(tool);
   head.appendChild(badge);
+  if (tool.startedAt) {
+    const stamp = document.createElement('span');
+    stamp.className = 'tool-time';
+    stamp.textContent = formatClock(tool.startedAt);
+    head.appendChild(stamp);
+  }
   head.appendChild(meta);
 
   const detail = document.createElement('div');
@@ -785,14 +903,89 @@ function expirePendingApprovals() {
   }
 }
 
+// Groups the flat message list into turns: one per user message, carrying the
+// assistant steps that followed it. A turn is complete once it has an answer
+// and nothing in it is still streaming.
+function buildTurns(messages) {
+  const turns = [];
+  let current = null;
+
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role === 'user') {
+      current = { userIndex: i, assistantIndexes: [], start: msg.createdAt || 0, end: 0, hasAnswer: false, streaming: false };
+      turns.push(current);
+      continue;
+    }
+    if (!current) {
+      // Notices/errors before any user message still need a home.
+      current = { userIndex: -1, assistantIndexes: [], start: 0, end: 0, hasAnswer: false, streaming: false };
+      turns.push(current);
+    }
+    if (msg.role === 'notice' || msg.role === 'error') {
+      current.notices = current.notices || [];
+      current.notices.push(i);
+      continue;
+    }
+    if (msg.role !== 'assistant') continue;
+    current.assistantIndexes.push(i);
+    if (msg.streaming) current.streaming = true;
+    if (msg.workStart) {
+      if (!current.start) current.start = msg.workStart;
+      const end = msg.workEnd || (msg.streaming ? Date.now() : msg.workStart);
+      current.end = Math.max(current.end, end);
+    } else if (msg.createdAt) {
+      // Reloaded history: no measured work, but the timestamps still tell us
+      // how long the turn took from the user's message to the last step.
+      if (!current.start) current.start = msg.createdAt;
+      current.end = Math.max(current.end, msg.createdAt);
+    }
+    if (msg.text && String(msg.text).trim() && !msg.streaming) current.hasAnswer = true;
+  }
+
+  for (const turn of turns) {
+    turn.complete = turn.hasAnswer && !turn.streaming;
+  }
+  return turns;
+}
+
+function buildToolGroup(msgIndex, tools) {
+  const groupKey = 'g' + msgIndex;
+  const group = document.createElement('details');
+  group.className = 'tool-group';
+  group.open = state.openToolGroups.has(groupKey);
+  const { summary, status } = toolGroupSummary(tools);
+  const heading = document.createElement('summary');
+  heading.className = 'tool-group-summary';
+  heading.addEventListener('click', () => {
+    if (group.open) state.openToolGroups.delete(groupKey);
+    else state.openToolGroups.add(groupKey);
+  });
+  const label = document.createElement('span');
+  label.textContent = summary;
+  const meta = document.createElement('span');
+  meta.className = 'tool-group-meta';
+  meta.textContent = status;
+  heading.appendChild(label);
+  heading.appendChild(meta);
+  const items = document.createElement('div');
+  items.className = 'tool-group-items';
+  group.appendChild(heading);
+  group.appendChild(items);
+  for (let toolIndex = 0; toolIndex < tools.length; toolIndex++) {
+    items.appendChild(buildToolCard(msgIndex, toolIndex));
+  }
+  return group;
+}
+
 function renderWorkspace(forceBottom) {
   const hasActive = !!state.activeSessionId || state.messages.length > 0;
   if (!hasActive) {
-    emptyStateEl.style.display = state.onboardingDone ? 'none' : 'flex';
+    emptyStateEl.style.display = 'flex';
     messagesEl.classList.remove('visible');
     messagesEl.innerHTML = '';
     starterChipsEl.style.display = 'flex';
-    if (!state.onboardingDone) renderOnboarding();
+    renderOnboarding();
     updateStatusNumbers();
     return;
   }
@@ -803,27 +996,73 @@ function renderWorkspace(forceBottom) {
   messagesEl.classList.add('visible');
   messagesEl.innerHTML = '';
 
-  state.messages.forEach((msg, msgIndex) => {
+  for (const turn of buildTurns(state.messages)) {
+    if (turn.userIndex >= 0) {
+      const userMsg = state.messages[turn.userIndex];
+      const userWrap = document.createElement('div');
+      userWrap.className = 'msg user';
+      const userRole = document.createElement('div');
+      userRole.className = 'msg-role';
+      userRole.textContent = 'You';
+      const userBody = document.createElement('div');
+      userBody.className = 'msg-body';
+      userBody.textContent = userMsg.text || '';
+      userWrap.appendChild(userRole);
+      userWrap.appendChild(userBody);
+      messagesEl.appendChild(userWrap);
+    }
+
+    for (const noticeIndex of turn.notices || []) {
+      const noticeMsg = state.messages[noticeIndex];
+      const noticeEl = document.createElement('div');
+      if (noticeMsg.role === 'notice') {
+        noticeEl.className = 'context-notice';
+        noticeEl.textContent = noticeMsg.text || '';
+      } else {
+        noticeEl.className = 'msg assistant';
+        const nRole = document.createElement('div');
+        nRole.className = 'msg-role';
+        nRole.style.color = 'var(--danger-text)';
+        nRole.textContent = 'Error';
+        const nBody = document.createElement('div');
+        nBody.className = 'msg-body';
+        nBody.style.color = 'var(--error-text)';
+        nBody.textContent = noticeMsg.text || '';
+        noticeEl.appendChild(nRole);
+        noticeEl.appendChild(nBody);
+      }
+      messagesEl.appendChild(noticeEl);
+    }
+
+    if (!turn.assistantIndexes.length) continue;
+
     const wrap = document.createElement('div');
-    if (msg.role === 'user') {
-      wrap.className = 'msg user';
-      const role = document.createElement('div');
-      role.className = 'msg-role';
-      role.textContent = 'You';
-      const body = document.createElement('div');
-      body.className = 'msg-body';
-      body.textContent = msg.text || '';
-      wrap.appendChild(role);
-      wrap.appendChild(body);
-    } else if (msg.role === 'assistant') {
-      wrap.className = 'msg assistant';
-      const role = document.createElement('div');
-      role.className = 'msg-role';
-      role.textContent = 'Cal AI';
-      wrap.appendChild(role);
+    wrap.className = 'msg assistant';
+    const role = document.createElement('div');
+    role.className = 'msg-role';
+    role.textContent = 'Cal AI';
+    wrap.appendChild(role);
+
+    // Thinking + tool calls from every step of the turn.
+    const workNodes = [];
+    for (const msgIndex of turn.assistantIndexes) {
+      const msg = state.messages[msgIndex];
       const thinkingBlock = buildThinkingBlock(msg, msgIndex);
-      if (thinkingBlock) wrap.appendChild(thinkingBlock);
-      if (msg.text || msg.streaming || !(msg.tools && msg.tools.length)) {
+      if (thinkingBlock) workNodes.push(thinkingBlock);
+      const tools = msg.tools || [];
+      if (tools.length) workNodes.push(buildToolGroup(msgIndex, tools));
+    }
+
+    // Once the turn has its answer, fold the work away above it.
+    if (turn.complete && workNodes.length) {
+      wrap.appendChild(buildWorkBlock(turn, workNodes));
+    } else {
+      for (const node of workNodes) wrap.appendChild(node);
+    }
+
+    for (const msgIndex of turn.assistantIndexes) {
+      const msg = state.messages[msgIndex];
+      if (msg.text || msg.streaming || !(msg.tools || []).length) {
         const body = document.createElement('div');
         body.className = 'msg-body' + (msg.streaming ? ' streaming' : '');
         const html = renderMarkdown(msg.text || '');
@@ -834,63 +1073,13 @@ function renderWorkspace(forceBottom) {
         }
         wrap.appendChild(body);
       }
-      const tools = msg.tools || [];
-      if (tools.length > 1) {
-        const group = document.createElement('details');
-        const groupKey = String(msgIndex);
-        const { summary, status } = toolGroupSummary(tools);
-        group.className = 'tool-group';
-        group.open = state.openToolGroups.has(groupKey);
-        const heading = document.createElement('summary');
-        heading.className = 'tool-group-summary';
-        heading.addEventListener('click', () => {
-          if (group.open) state.openToolGroups.delete(groupKey);
-          else state.openToolGroups.add(groupKey);
-        });
-        const label = document.createElement('span');
-        label.textContent = summary;
-        const meta = document.createElement('span');
-        meta.className = 'tool-group-meta';
-        meta.textContent = status;
-        heading.appendChild(label);
-        heading.appendChild(meta);
-        const items = document.createElement('div');
-        items.className = 'tool-group-items';
-        group.appendChild(heading);
-        group.appendChild(items);
-        for (let toolIndex = 0; toolIndex < tools.length; toolIndex++) {
-          items.appendChild(buildToolCard(msgIndex, toolIndex));
-        }
-        wrap.appendChild(group);
-        tools.forEach((tool) => {
-          const approvalCard = buildApprovalCard(tool);
-          if (approvalCard) wrap.appendChild(approvalCard);
-        });
-      } else if (tools.length === 1) {
-        wrap.appendChild(buildToolCard(msgIndex, 0));
-        const approvalCard = buildApprovalCard(tools[0]);
+      for (const tool of msg.tools || []) {
+        const approvalCard = buildApprovalCard(tool);
         if (approvalCard) wrap.appendChild(approvalCard);
       }
-    } else if (msg.role === 'notice') {
-      wrap.className = 'context-notice';
-      wrap.textContent = msg.text || '';
-    } else if (msg.role === 'error') {
-      wrap.className = 'msg assistant';
-      const role = document.createElement('div');
-      role.className = 'msg-role';
-      role.style.color = 'var(--danger-text)';
-      role.textContent = 'Error';
-      const body = document.createElement('div');
-      body.className = 'msg-body';
-      body.style.color = 'var(--error-text)';
-      body.textContent = msg.text || '';
-      wrap.appendChild(role);
-      wrap.appendChild(body);
-    } else {
-      return;
     }
     messagesEl.appendChild(wrap);
-  });
+  }
 
   updateStatusNumbers();
   if (stick) scrollToBottom();
@@ -914,7 +1103,7 @@ function makeStreamFadeSpan(text) {
   return span;
 }
 
-// Once a fade ends, put plain text back so the bubble stays clean and fast.
+// Once a fade ends, put plain text back so the bubble stays clean and fast
 function mergeTextNeighbors(node) {
   const parent = node.parentNode;
   if (!parent) return;
@@ -1137,6 +1326,80 @@ function updateStreamingNode() {
 
 // ---------- status bar ----------
 
+const RUN_STATUS_LABELS = {
+  idle: 'idle',
+  queued: 'queued',
+  running: 'working',
+  waiting_for_model: 'generating',
+  executing_tools: 'running tools',
+  recovering: 'recovering',
+  completed: 'finished',
+  failed: 'failed',
+  cancelled: 'stopped',
+};
+
+function setRunStatus(status, detail) {
+  state.runStatus = status || 'idle';
+  const el = $('statusRun');
+  if (!el) return;
+  let label = RUN_STATUS_LABELS[state.runStatus] || state.runStatus;
+  if (detail) label += ' · ' + detail;
+  el.textContent = label;
+}
+
+function renderResumeBanner() {
+  const row = $('resumeRow');
+  if (!row) return;
+  const id = state.resumableRunId;
+  row.hidden = !id;
+  row.innerHTML = '';
+  if (!id) return;
+  const chip = document.createElement('div');
+  chip.className = 'queue-chip resume-chip';
+  const label = document.createElement('span');
+  label.className = 'queue-chip-text';
+  label.textContent = 'Unfinished run saved. Resume from the last checkpoint?';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'resume-btn';
+  btn.textContent = 'Resume';
+  btn.addEventListener('click', resumeInterruptedRun);
+  chip.append(label, btn);
+  row.appendChild(chip);
+}
+
+async function refreshContextStats() {
+  if (!BRIDGE || typeof BRIDGE.context_stats !== 'function') return;
+  try {
+    const stats = await BRIDGE.context_stats();
+    if (stats) {
+      state.contextStats = stats;
+      renderSubagentsPopover();
+    }
+  } catch (err) {
+    // Context statistics are diagnostics only.
+  }
+}
+
+async function resumeInterruptedRun() {
+  const id = state.resumableRunId;
+  if (!id || !BRIDGE) return;
+  try {
+    const res = await BRIDGE.resume_run(id);
+    if (!res || !res.ok) {
+      showToast((res && res.error) || 'Could not resume run');
+      return;
+    }
+    state.resumableRunId = null;
+    renderResumeBanner();
+    if (res.session) state.activeSessionId = res.session;
+    setGenerating(true);
+    setRunStatus('queued');
+  } catch (err) {
+    showToast('Resume failed: ' + err.message);
+  }
+}
+
 function updateStatusNumbers() {
   const tokens = state.sessionTokens || 0;
   $('statusTokens').textContent = tokens ? tokens.toLocaleString() : 'unknown';
@@ -1153,11 +1416,9 @@ function renderStatus() {
   $('modeToggleBtn').classList.toggle('build', state.mode === 'Build');
   $('statusApproval').textContent = state.perms;
   $('persistBtn').classList.toggle('active', state.persistent);
-  $('settingsPersistSwitch').classList.toggle('on', state.persistent);
   $('settingsProSwitch').classList.toggle('on', state.proMode);
   $$('[data-settings-approval]').forEach((btn) => btn.classList.toggle('active', btn.dataset.settingsApproval === state.perms));
   $$('.approval-opt').forEach((opt) => opt.classList.toggle('active', opt.dataset.approval === state.perms));
-  $('statusModel').textContent = state.model || '—';
   $('statusConn').textContent = state.connected ? 'online' : 'offline';
   $('statusDot').classList.toggle('online', state.connected);
   $('toggleConnBtn').textContent = state.connected ? 'Change provider' : 'Connect…';
@@ -1256,11 +1517,14 @@ function updateProjectUI() {
   const label = $('projectLabel');
   const button = $('chooseFolderBtn');
   const pill = $('gitBranchPill');
-  label.textContent = state.projectPath ? basename(state.projectPath) : 'Choose folder';
-  button.classList.toggle('mounted', !!state.projectPath);
-  button.title = state.projectPath || 'Choose project folder';
+  const attached = !!(state.workspaceId && state.projectPath);
+  label.textContent = attached ? (state.workspaceName || basename(state.projectPath)) : 'General chat';
+  button.classList.toggle('mounted', attached);
+  button.title = attached
+    ? 'Project workspace: ' + state.projectPath + ' · click to change'
+    : 'General conversation · click to attach an optional workspace';
   pill.textContent = state.gitBranch || 'git';
-  pill.style.display = state.projectPath && state.gitBranch ? 'inline-block' : 'none';
+  pill.style.display = attached && state.gitBranch ? 'inline-block' : 'none';
 }
 
 // ---------- inspector ----------
@@ -1269,19 +1533,54 @@ const CHEVRON_SVG = '<svg class="folder-chevron" width="11" height="11" viewBox=
 const FOLDER_SVG = '<svg class="folder-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 const FILE_SVG = '<svg class="file-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7z"/><path d="M14 2v5h5"/></svg>';
 
+function fileIconTheme() {
+  if (state.theme === 'light' || state.theme === 'beige') return 'light';
+  if (state.theme === 'github-dark') return 'github';
+  return 'dark';
+}
+
+function fileIconSrc(kind) {
+  return 'icons/' + fileIconTheme() + '/' + (kind || 'default') + '.svg';
+}
+
 function fileKind(name) {
   const base = String(name || '').split('/').pop().toLowerCase();
   const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
-  if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return 'js';
-  if (['ts', 'tsx'].includes(ext)) return 'ts';
-  if (ext === 'py') return 'py';
-  if (['css', 'scss', 'less', 'sass'].includes(ext)) return 'css';
-  if (['html', 'htm', 'vue', 'svelte'].includes(ext)) return 'html';
-  if (['json', 'yaml', 'yml', 'toml', 'xml', 'ini', 'env'].includes(ext)) return 'data';
-  if (['md', 'txt', 'rst'].includes(ext)) return 'doc';
-  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp'].includes(ext)) return 'img';
-  if (['sh', 'bash', 'zsh', 'ps1', 'bat'].includes(ext) || base === 'dockerfile' || base === 'makefile') return 'sh';
-  return '';
+  if (['js', 'mjs', 'cjs'].includes(ext)) return 'javascript';
+  if (['jsx', 'tsx'].includes(ext)) return 'react';
+  if (ext === 'ts') return 'typescript';
+  if (ext === 'py') return 'python';
+  if (ext === 'css') return 'css';
+  if (ext === 'scss') return 'scss';
+  if (ext === 'sass') return 'sass';
+  if (ext === 'less') return 'less';
+  if (['html', 'htm'].includes(ext)) return 'html';
+  if (ext === 'vue') return 'vue';
+  if (ext === 'svelte') return 'svelte';
+  if (ext === 'astro') return 'astro';
+  if (ext === 'json') return 'json';
+  if (['yaml', 'yml'].includes(ext)) return 'yaml';
+  if (ext === 'toml') return 'toml';
+  if (ext === 'xml') return 'xml';
+  if (ext === 'md') return 'markdown';
+  if (['txt', 'rst', 'log'].includes(ext)) return 'text';
+  if (ext === 'svg') return 'svg';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp'].includes(ext)) return 'image';
+  if (['sh', 'bash', 'zsh', 'ps1', 'bat'].includes(ext) || base === 'makefile') return 'shell';
+  if (ext === 'rs') return 'rust';
+  if (ext === 'go') return 'go';
+  if (ext === 'java') return 'java';
+  if (ext === 'kt') return 'kotlin';
+  if (ext === 'swift') return 'swift';
+  if (ext === 'php') return 'php';
+  if (ext === 'rb') return 'ruby';
+  if (ext === 'sql') return 'sql';
+  if (ext === 'c') return 'c';
+  if (['cpp', 'cc', 'cxx', 'hpp', 'hh'].includes(ext)) return 'cpp';
+  if (base === 'dockerfile' || ext === 'docker') return 'docker';
+  if (['ini', 'env', 'lock', 'cfg', 'conf'].includes(ext) || base === '.gitignore') return 'config';
+  if (ext === 'jsx' || base === 'package.json') return 'npm';
+  return 'default';
 }
 
 function countTreeFiles(node) {
@@ -1321,7 +1620,7 @@ function appendFileTree(node, depth, container) {
     head.className = 'folder-row';
     head.style.paddingLeft = (8 + depth * 14) + 'px';
     head.setAttribute('aria-expanded', String(open));
-    head.innerHTML = CHEVRON_SVG + FOLDER_SVG;
+    head.innerHTML = CHEVRON_SVG + '<span class="folder-icon-wrap"><img src="' + fileIconSrc('folder') + '" alt=""></span>';
     const label = document.createElement('span');
     label.className = 'folder-name';
     label.textContent = dirName;
@@ -1354,8 +1653,12 @@ function appendFileTree(node, depth, container) {
     row.style.paddingLeft = (8 + depth * 14) + 'px';
     const kind = fileKind(file.base);
     const icon = document.createElement('span');
-    icon.className = 'file-icon-wrap' + (kind ? ' ext-' + kind : '');
-    icon.innerHTML = FILE_SVG;
+    icon.className = 'file-icon-wrap';
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = fileIconSrc(kind);
+    img.addEventListener('error', () => { img.src = fileIconSrc('default'); }, { once: true });
+    icon.appendChild(img);
     const name = document.createElement('span');
     name.className = 'file-name';
     name.textContent = file.base;
@@ -1381,7 +1684,7 @@ function renderInspector() {
   };
 
   if (state.inspectorTab === 'files') {
-    if (!state.projectPath) { note('Choose a project folder to list files.'); return; }
+    if (!state.projectPath) { note('General conversation. Attach a workspace to browse project files.'); return; }
     if (!state.files.length) { note('No files found in ' + state.projectPath + '.'); return; }
     note('Click any file to attach @context to your message.');
     const tree = document.createElement('div');
@@ -1389,7 +1692,7 @@ function renderInspector() {
     appendFileTree(buildFileTree(state.files), 0, tree);
     inspectorBody.appendChild(tree);
   } else if (state.inspectorTab === 'diff') {
-    if (!state.projectPath) { note('Choose a project folder to see git changes.'); return; }
+    if (!state.projectPath) { note('General conversation. Attach a workspace to see git changes.'); return; }
     if (!state.diff) { note('Loading diff…'); return; }
     if (!state.diff.ok) { note(state.diff.error || 'No diff available.'); return; }
     const files = state.diff.files || 0;
@@ -1456,7 +1759,9 @@ function renderInspector() {
       {
         name: 'Session',
         status: activeSession ? (activeSession.name || 'Session') : 'none',
-        note: state.projectPath || 'No project folder',
+        note: state.projectPath
+          ? 'Workspace: ' + (state.workspaceName || state.projectPath)
+          : 'General conversation (no workspace)',
       },
     ];
     rows.forEach((item) => {
@@ -2149,6 +2454,154 @@ async function saveSubagentDefaults(patch) {
   await loadSubagentsState();
 }
 
+// ---------- subagents bar (above the prompt box) ----------
+
+async function refreshSubagentBar() {
+  if (!BRIDGE) return;
+  try {
+    const result = await BRIDGE.subagents_list();
+    if (result && result.ok) {
+      state.subagents = result.subagents || [];
+      state.subagentsUsage = result.usage || null;
+    }
+  } catch (err) { /* ignore */ }
+  renderSubagentsBar();
+}
+
+function renderSubagentsBar() {
+  const wrap = $('subagentsBarWrap');
+  if (!wrap) return;
+  const items = state.subagents || [];
+  wrap.hidden = items.length === 0;
+  if (!items.length) {
+    closeSubagentsPopover();
+    return;
+  }
+  const running = items.filter((sub) => sub.status === 'running' || sub.status === 'pending').length;
+  $('subagentsBarLabel').textContent = 'subagents ' + items.length + (running ? ' · ' + running + ' running' : '');
+  renderSubagentsPopover();
+}
+
+function renderSubagentsPopover() {
+  const pop = $('subagentsPopover');
+  if (!pop) return;
+  pop.innerHTML = '';
+  const ctx = (state.contextStats && state.contextStats.last_run) || null;
+  if (ctx && ctx.total_estimated_tokens) {
+    const summary = document.createElement('div');
+    summary.className = 'model-menu-note context-summary';
+    summary.textContent = 'Context ~' + ctx.total_estimated_tokens + ' tokens · saved ~' +
+      (ctx.tokens_saved_by_deferred_loading || 0) + ' · ' +
+      ((ctx.active_resources || []).length) + ' active resources';
+    pop.appendChild(summary);
+  }
+  const items = (state.subagents || []).slice().reverse();
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'model-menu-note';
+    empty.textContent = 'No subagents yet';
+    pop.appendChild(empty);
+    return;
+  }
+  items.forEach((sub) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'subagent-pop-row';
+    row.title = sub.task || '';
+    const dot = document.createElement('span');
+    dot.className = 'subagent-pop-dot ' + (sub.status || '');
+    const id = document.createElement('span');
+    id.className = 'subagent-pop-id';
+    id.textContent = '#' + String(sub.subagent_id || '').slice(0, 6);
+    const line = document.createElement('span');
+    line.className = 'subagent-pop-line';
+    const output = sub.last_output || sub.summary || sub.task || subagentStatusLabel(sub.status || 'pending');
+    line.textContent = output;
+    row.append(dot, id, line);
+    row.addEventListener('click', () => {
+      closeSubagentsPopover();
+      openSubagentConversation(sub.subagent_id);
+    });
+    pop.appendChild(row);
+  });
+}
+
+function openSubagentsPopover() {
+  state.subagentsBarOpen = true;
+  renderSubagentsPopover();
+  $('subagentsPopover').classList.add('open');
+  $('subagentsBar').setAttribute('aria-expanded', 'true');
+  refreshSubagentBar();
+}
+
+function closeSubagentsPopover() {
+  state.subagentsBarOpen = false;
+  const pop = $('subagentsPopover');
+  if (pop) pop.classList.remove('open');
+  const btn = $('subagentsBar');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+async function openSubagentConversation(id) {
+  if (!BRIDGE || !id) return;
+  let data = null;
+  try {
+    data = await BRIDGE.subagent_transcript(id);
+  } catch (err) {
+    showToast('Could not load subagent: ' + err.message);
+    return;
+  }
+  if (!data || !data.ok) {
+    showToast((data && data.error) || 'Could not load subagent');
+    return;
+  }
+  state.subagentModalId = id;
+  $('subagentModalTitle').textContent = 'Subagent #' + String(id).slice(0, 6) + ' · ' + subagentStatusLabel(data.status || '') + (data.model ? ' · ' + data.model : '');
+  const body = $('subagentTranscript');
+  body.innerHTML = '';
+  const entries = data.transcript || [];
+  if (!entries.length) {
+    const note = document.createElement('div');
+    note.className = 'inspector-note';
+    note.textContent = data.report || 'No conversation recorded yet.';
+    body.appendChild(note);
+  }
+  entries.forEach((entry) => {
+    const role = entry.role || 'assistant';
+    const wrap = document.createElement('div');
+    wrap.className = 'subagent-msg ' + role;
+    const head = document.createElement('div');
+    head.className = 'subagent-msg-role';
+    head.textContent = role === 'user' ? 'Main agent → subagent'
+      : role === 'assistant' ? 'Subagent'
+      : role === 'tool' ? 'Command / tool: ' + (entry.name || 'tool')
+      : 'Error';
+    wrap.appendChild(head);
+    if (role === 'assistant' && entry.thinking && String(entry.thinking).trim()) {
+      const think = document.createElement('div');
+      think.className = 'subagent-msg-body';
+      think.style.cssText = 'color:var(--text-muted);font-style:italic;margin-bottom:6px;';
+      think.textContent = entry.thinking;
+      wrap.appendChild(think);
+    }
+    if (Array.isArray(entry.tool_calls) && entry.tool_calls.length) {
+      const calls = document.createElement('div');
+      calls.className = 'subagent-msg-body';
+      calls.style.cssText = 'font-family:var(--mono);font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;';
+      calls.textContent = entry.tool_calls.map((c) => '→ ' + c).join('\n');
+      wrap.appendChild(calls);
+    }
+    if (entry.text && String(entry.text).trim()) {
+      const text = document.createElement('div');
+      text.className = 'subagent-msg-body';
+      text.textContent = String(entry.text);
+      wrap.appendChild(text);
+    }
+    body.appendChild(wrap);
+  });
+  $('subagentModal').classList.add('open');
+}
+
 // ---------- attachments ----------
 
 function attachFile(name) {
@@ -2180,6 +2633,180 @@ function renderAttachments() {
   updateSendButton();
 }
 
+// ---------- uploaded document processing ----------
+
+function uploadStatusLabel(status) {
+  const labels = {
+    uploading: 'Uploading…',
+    queued: 'Queued',
+    processing: 'Processing…',
+    extracting: 'Extracting text…',
+    ocr: 'Running OCR…',
+    ready: 'Ready',
+    failed: 'Processing failed',
+  };
+  return labels[status] || status || 'Uploading…';
+}
+
+function readyUploadIds() {
+  return (state.uploads || [])
+    .filter((item) => item.status === 'ready' || item.status === 'failed')
+    .map((item) => item.file_id);
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read file'));
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadFileFromInput(file) {
+  if (!BRIDGE || !file) return;
+  const tempId = 'pending-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+  state.uploads.unshift({ file_id: tempId, name: file.name, size: file.size, status: 'uploading' });
+  renderUploads();
+  try {
+    const base64 = await readFileAsBase64(file);
+    const res = await BRIDGE.upload_file(file.name, base64);
+    state.uploads = state.uploads.filter((item) => item.file_id !== tempId);
+    if (!res || !res.ok) {
+      showToast((res && res.error) || ('Upload failed: ' + file.name));
+      renderUploads();
+      return;
+    }
+    const existing = state.uploads.find((item) => item.file_id === res.file.file_id);
+    if (existing) Object.assign(existing, res.file);
+    else state.uploads.unshift(res.file);
+    if (res.file.status === 'failed') showToast('Processing failed: ' + (res.error || res.file.error || res.file.name));
+    renderUploads();
+  } catch (err) {
+    state.uploads = state.uploads.filter((item) => item.file_id !== tempId);
+    renderUploads();
+    showToast('Upload failed: ' + err.message);
+  }
+}
+
+function renderUploads() {
+  const row = $('uploadsRow');
+  if (!row) return;
+  row.innerHTML = '';
+  const items = (state.uploads || []).filter((item) => item && item.file_id && !String(item.file_id).startsWith('pending-') || item.name);
+  if (!items.length) { row.hidden = true; return; }
+  row.hidden = false;
+  items.forEach((item) => {
+    const chip = document.createElement('div');
+    const status = item.status || 'uploading';
+    chip.className = 'upload-chip status-' + status;
+    chip.title = (item.name || 'file') + ' — ' + uploadStatusLabel(status) +
+      (item.token_estimate ? ' · ~' + item.token_estimate + ' tokens' : '') +
+      (item.delivery ? ' · ' + item.delivery : '');
+    const label = document.createElement('span');
+    label.className = 'upload-chip-name';
+    label.textContent = (item.name || 'file') + ' · ' + uploadStatusLabel(status);
+    chip.appendChild(label);
+    const addBtn = (text, title, handler, cls) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'upload-chip-btn' + (cls ? ' ' + cls : '');
+      btn.textContent = text;
+      btn.title = title;
+      btn.addEventListener('click', handler);
+      chip.appendChild(btn);
+    };
+    if (status === 'ready') {
+      addBtn('View', 'View extracted Markdown', () => openExtractedView(item.file_id, 'md'));
+      addBtn('TXT', 'View extracted plain text', () => openExtractedView(item.file_id, 'txt'));
+      addBtn('Save', 'Download extracted Markdown', () => downloadExtracted(item.file_id, 'md'));
+    }
+    if (status === 'failed') {
+      addBtn('Retry', 'Retry extraction', () => retryUpload(item.file_id));
+    }
+    if (item.original_path || item.extracted_md) {
+      addBtn('Original', 'Open original file', () => openUploadFile(item.file_id, 'original'));
+    }
+    addBtn('×', 'Remove from message', () => {
+      state.uploads = state.uploads.filter((entry) => entry.file_id !== item.file_id);
+      if (BRIDGE && typeof BRIDGE.file_detach === 'function') BRIDGE.file_detach(item.file_id).catch(() => {});
+      renderUploads();
+      updateSendButton();
+    }, 'upload-chip-remove');
+    row.appendChild(chip);
+  });
+  updateSendButton();
+}
+
+async function retryUpload(fileId) {
+  if (!BRIDGE || typeof BRIDGE.retry_file !== 'function') return;
+  const res = await BRIDGE.retry_file(fileId);
+  if (!res || !res.ok) showToast((res && res.error) || 'Retry failed');
+  else if (res.file) {
+    const index = state.uploads.findIndex((item) => item.file_id === fileId);
+    if (index >= 0) state.uploads[index] = res.file;
+    renderUploads();
+  }
+}
+
+async function openUploadFile(fileId, which) {
+  if (!BRIDGE || typeof BRIDGE.file_open !== 'function') return;
+  const res = await BRIDGE.file_open(fileId, which || 'original');
+  if (!res || !res.ok) showToast((res && res.error) || 'Could not open file');
+}
+
+async function openExtractedView(fileId, format) {
+  if (!BRIDGE || typeof BRIDGE.file_extracted !== 'function') return;
+  const res = await BRIDGE.file_extracted(fileId, format || 'md');
+  if (!res || !res.ok) { showToast((res && res.error) || 'Extracted content is not available'); return; }
+  state.uploadModalFileId = fileId;
+  state.uploadModalFormat = res.format || format || 'md';
+  $('uploadModalTitle').textContent = (res.filename || 'Extracted document') + (res.format === 'md' ? ' · Markdown' : ' · Plain text');
+  $('uploadModalContent').textContent = res.content || '';
+  $('uploadModal').classList.add('open');
+}
+
+async function downloadExtracted(fileId, format) {
+  if (!BRIDGE || typeof BRIDGE.file_download !== 'function') return;
+  const res = await BRIDGE.file_download(fileId, format || 'md');
+  if (!res || !res.ok) { showToast((res && res.error) || 'Download failed'); return; }
+  const blob = new Blob([res.content || ''], { type: res.mime_type || 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = res.filename || 'extracted.md';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function syncFileSettingsControls() {
+  const config = state.fileConfig || {};
+  const auto = $('settingsAutoExtractSwitch');
+  const ocr = $('settingsOcrSwitch');
+  if (auto) auto.classList.toggle('on', config.auto_extract !== false);
+  if (ocr) ocr.classList.toggle('on', config.ocr_enabled !== false);
+  const threshold = $('settingsDirectThreshold');
+  if (threshold && document.activeElement !== threshold) threshold.value = config.max_direct_context_tokens || 6000;
+  const maxUpload = $('settingsMaxUploadMb');
+  if (maxUpload && document.activeElement !== maxUpload) maxUpload.value = Math.round((config.max_upload_bytes || 52428800) / (1024 * 1024));
+}
+
+function saveFileSettings(patch) {
+  state.fileConfig = Object.assign({}, state.fileConfig || {}, patch);
+  syncFileSettingsControls();
+  if (BRIDGE) {
+    BRIDGE.save_settings({ file_processing: state.fileConfig }).then((result) => {
+      if (result && result.file_processing) state.fileConfig = result.file_processing;
+    }).catch((err) => showToast('Could not save document settings: ' + err.message));
+  }
+}
+
 // ---------- composer ----------
 
 function autoResize() {
@@ -2197,7 +2824,7 @@ function updateSendButton() {
   } else {
     sendBtn.classList.remove('stop-mode');
     sendBtn.innerHTML = sendBtnDefaultHTML;
-    sendBtn.disabled = !promptInput.value.trim() && state.attachments.length === 0;
+    sendBtn.disabled = !promptInput.value.trim() && state.attachments.length === 0 && readyUploadIds().length === 0;
   }
 }
 
@@ -2252,20 +2879,108 @@ function clearComposer() {
   updateSendButton();
 }
 
-async function stopGeneration() {
+async function stopGeneration(options) {
   if (!state.isGenerating) return;
   try { await BRIDGE.stop(); } catch (err) { /* ignore */ }
   finalizeStreaming();
   setGenerating(false);
   renderWorkspace();
   renderStatus();
-  showToast('Stopped');
+  if (!(options && options.silent)) showToast('Stopped');
+  if (!(options && options.skipQueue)) flushQueue();
 }
 
-async function sendMessage() {
-  if (state.isGenerating) { stopGeneration(); return; }
-  let text = promptInput.value.trim();
+function composerPayload(text) {
+  const attached = state.attachments.length
+    ? '\n\n[Attached files: ' + state.attachments.map((f) => '@' + f).join(', ') + ']'
+    : '';
+  return (text || 'Look at the attached files.') + attached;
+}
+
+function renderQueue() {
+  const row = $('queueRow');
+  if (!row) return;
+  row.innerHTML = '';
+  row.classList.toggle('has-items', state.queue.length > 0);
+  state.queue.forEach((item, index) => {
+    const chip = document.createElement('div');
+    chip.className = 'queue-chip';
+    const label = document.createElement('span');
+    label.className = 'queue-chip-text';
+    label.textContent = 'queued: ' + (item.text || '(attachments)');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', 'Remove queued message');
+    remove.addEventListener('click', () => {
+      state.queue.splice(index, 1);
+      renderQueue();
+    });
+    chip.append(label, remove);
+    row.appendChild(chip);
+  });
+}
+
+function enqueueComposer() {
+  const text = promptInput.value.trim();
   if (!text && state.attachments.length === 0) return;
+  state.queue.push({ text, attachments: state.attachments.slice() });
+  clearComposer();
+  renderQueue();
+  showToast('Queued (' + state.queue.length + ')');
+}
+
+async function steerComposer() {
+  const text = promptInput.value.trim();
+  if (!text && state.attachments.length === 0) return;
+  if (!BRIDGE) return;
+  const payload = composerPayload(text);
+  let res = null;
+  try {
+    res = await BRIDGE.steer_message(payload);
+  } catch (err) {
+    res = { ok: false, error: err.message };
+  }
+  if (res && res.ok) {
+    clearComposer();
+    showToast('Steering the running model');
+    return;
+  }
+  showToast((res && res.error) || 'Could not steer');
+}
+
+async function stopAndSend() {
+  const text = promptInput.value.trim();
+  const attachments = state.attachments.slice();
+  if (!text && attachments.length === 0) { stopGeneration(); return; }
+  await stopGeneration({ silent: true, skipQueue: true });
+  await sendMessage({ text, attachments });
+}
+
+let flushingQueue = false;
+async function flushQueue() {
+  if (flushingQueue || state.isGenerating) return;
+  if (!state.queue.length) return;
+  flushingQueue = true;
+  try {
+    const next = state.queue.shift();
+    renderQueue();
+    await sendMessage({ text: next.text, attachments: next.attachments || [], fromQueue: true });
+  } finally {
+    flushingQueue = false;
+  }
+}
+
+async function sendMessage(options) {
+  options = options || {};
+  const fromQueue = !!options.fromQueue;
+  if (state.isGenerating) {
+    if (!fromQueue) stopGeneration();
+    return;
+  }
+  let text = options.text != null ? String(options.text).trim() : promptInput.value.trim();
+  let attachmentPool = options.attachments || state.attachments;
+  if (!text && attachmentPool.length === 0 && readyUploadIds().length === 0) return;
 
   if (text === '/diff') { clearComposer(); openInspector('diff'); return; }
   if (text === '/mcp') { clearComposer(); openInspector('mcp'); return; }
@@ -2285,20 +3000,26 @@ async function sendMessage() {
     showToast('Connect an AI provider first');
     return;
   }
-  if (!state.projectPath) {
-    showToast('Choose a project folder first');
-    chooseFolder();
-    return;
-  }
-
-  const attached = state.attachments.length
-    ? '\n\n[Attached files: ' + state.attachments.map((f) => '@' + f).join(', ') + ']'
+  const uploadIds = (state.uploads || [])
+    .filter((item) => item.status === 'ready' || item.status === 'failed')
+    .map((item) => item.file_id);
+  const attached = attachmentPool.length
+    ? '\n\n[Attached files: ' + attachmentPool.map((f) => '@' + f).join(', ') + ']'
     : '';
-  const payload = (text || 'Look at the attached files.') + attached;
-  const savedAttachments = state.attachments.slice();
-  clearComposer();
+  const uploadNote = uploadIds.length
+    ? '\n\n[Uploaded files: ' + (state.uploads || []).filter((item) => uploadIds.includes(item.file_id)).map((item) => item.name).join(', ') + ']'
+    : '';
+  const payload = (text || 'Look at the attached files.') + attached + uploadNote;
+  const savedAttachments = attachmentPool.slice();
+  if (!fromQueue) clearComposer();
+
   setGenerating(true);
   const restoreComposer = () => {
+    if (fromQueue) {
+      state.queue.unshift({ text, attachments: savedAttachments });
+      renderQueue();
+      return;
+    }
     if (promptInput.value.trim()) return;
     promptInput.value = text;
     autoResize();
@@ -2306,7 +3027,7 @@ async function sendMessage() {
     renderAttachments();
   };
   try {
-    const res = await BRIDGE.send_message(payload);
+    const res = await BRIDGE.send_message(payload, uploadIds);
     if (!res || !res.ok) {
       setGenerating(false);
       restoreComposer();
@@ -2316,6 +3037,7 @@ async function sendMessage() {
     if (res.session) state.activeSessionId = res.session;
     refreshSessions();
     renderSessions();
+    refreshSubagentBar();
   } catch (err) {
     setGenerating(false);
     restoreComposer();
@@ -2329,8 +3051,62 @@ window.__calOnEvent = function (event) {
   if (!event || !event.type || !BRIDGE) return;
   const type = event.type;
 
+  if (type === 'file_status') {
+    const record = event.file || {};
+    const fileId = event.file_id || record.file_id;
+    const existing = (state.uploads || []).find((item) => item.file_id === fileId);
+    if (existing && record.file_id) {
+      const index = state.uploads.indexOf(existing);
+      state.uploads[index] = record;
+    } else if (record.file_id) {
+      state.uploads.unshift(record);
+    }
+    renderUploads();
+    if (event.status === 'ready') showToast('Extracted: ' + (record.name || 'file'));
+    if (event.status === 'failed') showToast('Extraction failed: ' + (record.name || 'file') + (event.detail ? ' — ' + event.detail : ''));
+    return;
+  }
+  if (type === 'run_started') {
+    state.resumableRunId = null;
+    renderResumeBanner();
+    if (!state.isGenerating) setGenerating(true);
+    setRunStatus('running');
+    return;
+  }
+  if (type === 'run_status') {
+    const status = event.status || 'running';
+    setRunStatus(status, event.continuing ? 'continuing' : '');
+    const active = ['queued', 'running', 'waiting_for_model', 'executing_tools', 'recovering'].includes(status);
+    if (active && !state.isGenerating) setGenerating(true);
+    if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+      if (state.isGenerating) setGenerating(false);
+    }
+    return;
+  }
+  if (type === 'recovering') {
+    setRunStatus('recovering', event.reason || '');
+    showToast(event.temporary === false ? 'Provider error' : 'Recovering from a temporary error…');
+    return;
+  }
+  if (type === 'continuation') {
+    setRunStatus('running', 'continuing');
+    return;
+  }
+  if (type === 'provider_switched') {
+    showToast(event.message || 'Switched to fallback provider');
+    return;
+  }
+  if (type === 'limit_reached') {
+    if (event.resumable && event.run_id) {
+      state.resumableRunId = event.run_id;
+      renderResumeBanner();
+    }
+    if (event.message) showToast(event.message);
+    return;
+  }
   if (type === 'user_message') {
     if (!state.isGenerating) setGenerating(true);
+    setRunStatus('running');
     pushMessage({ role: 'user', text: event.text || '' });
     renderWorkspace(true);
     return;
@@ -2351,6 +3127,7 @@ window.__calOnEvent = function (event) {
     const msg = ensureStreaming();
     msg.thinkingActive = true;
     if (!msg.thinkingStart) msg.thinkingStart = Date.now();
+    markWork(msg);
     renderWorkspace();
     return;
   }
@@ -2360,13 +3137,15 @@ window.__calOnEvent = function (event) {
       msg.thinkingActive = true;
       msg.thinkingStart = Date.now();
     }
+    markWork(msg);
     msg.thinking = (msg.thinking || '') + (event.delta || '');
     if (!messagesEl.querySelector('.thinking-block[data-live="1"]')) renderWorkspace();
     else updateStreamingNode(msg);
     return;
   }
   if (type === 'tool_call_line') {
-    ensureTool(event.call || {});
+    const tool = ensureTool(event.call || {});
+    markWork(findMsgOfTool(tool.id));
     renderWorkspace();
     return;
   }
@@ -2383,6 +3162,7 @@ window.__calOnEvent = function (event) {
     if (event.content) msg.text = event.content;
     if (event.thinking) msg.thinking = event.thinking;
     finishThinking(msg);
+    if (msg.workStart && !msg.workEnd) msg.workEnd = Date.now();
     msg.streaming = false;
     state.streamingMsg = null;
     for (const call of event.tool_calls || []) ensureTool(call, msg);
@@ -2429,6 +3209,7 @@ window.__calOnEvent = function (event) {
     const tool = findTool(event.call_id) || ensureTool({ id: event.call_id, name: event.name, arguments: '{}' });
     if ((!tool.name || tool.name === 'tool') && event.name) tool.name = event.name;
     tool.result = event.result != null ? String(event.result) : '';
+    tool.endedAt = Date.now();
     if (state.pendingApproval) state.pendingApproval = false;
     renderWorkspace();
     renderInspector();
@@ -2461,14 +3242,20 @@ window.__calOnEvent = function (event) {
     return;
   }
   if (type === 'subagent_event') {
-    // Lightweight: refresh the Subagents page if it is open, but debounce.
-    if (state.appView === 'subagents') {
-      clearTimeout(window.__subagentRefreshTimer);
-      window.__subagentRefreshTimer = setTimeout(() => loadSubagentsState(), 600);
-    }
+    // Lightweight: refresh the Subagents page and bar, but debounce.
+    clearTimeout(window.__subagentRefreshTimer);
+    window.__subagentRefreshTimer = setTimeout(() => {
+      refreshSubagentBar();
+      if (state.appView === 'subagents') loadSubagentsState();
+      if (state.subagentModalId && $('subagentModal').classList.contains('open')) {
+        // Keep an open subagent conversation fresh.
+        openSubagentConversation(state.subagentModalId);
+      }
+    }, 400);
     return;
   }
   if (type === 'subagent_done') {
+    refreshSubagentBar();
     if (state.appView === 'subagents') loadSubagentsState();
     return;
   }
@@ -2487,24 +3274,32 @@ window.__calOnEvent = function (event) {
     renderWorkspace();
     renderStatus();
     showToast('Stopped after the step limit. Send a message to continue.');
+    flushQueue();
     return;
   }
   if (type === 'error') {
     finalizeStreaming();
     pushMessage({ role: 'error', text: event.message || 'Unknown error' });
     setGenerating(false);
+    setRunStatus('failed');
     renderWorkspace(true);
     renderStatus();
     showToast('Error: ' + (event.message || 'request failed'));
+    flushQueue();
     return;
   }
   if (type === 'done') {
     finalizeStreaming();
     setGenerating(false);
+    if (event.status) setRunStatus(event.status);
+    else if (state.runStatus === 'idle') setRunStatus('idle');
     renderWorkspace();
     renderStatus();
     refreshSessions();
+    refreshSubagentBar();
     if (state.inspectorTab === 'diff') loadDiff();
+    refreshContextStats();
+    flushQueue();
     return;
   }
 };
@@ -2581,7 +3376,16 @@ async function loadState() {
   state.onboardingDone = !!data.onboarding_done;
   state.model = data.model || '';
   state.models = data.models || [];
+  state.workspaces = data.workspaces || [];
+  state.workspaceId = data.current_workspace_id || '';
+  state.workspaceName = data.workspace_name || '';
+  state.conversationMode = data.conversation_mode || (state.workspaceId ? 'project' : 'general');
   state.projectPath = data.project_folder || '';
+  state.uploads = data.uploaded_files || [];
+  state.fileConfig = data.file_processing || state.fileConfig || {};
+  state.contextStats = data.context_stats || state.contextStats || {};
+  renderUploads();
+  syncFileSettingsControls();
   state.sessions = data.sessions || [];
   state.activeSessionId = data.current_session || null;
   state.messages = [];
@@ -2590,6 +3394,7 @@ async function loadState() {
   state.diff = null;
   state.sessionTokens = 0;
 
+  refreshSubagentBar();
   applyTheme(data.theme || 'ember');
   applyTitlebar(data.titlebar !== false);
   updateProjectUI();
@@ -2613,6 +3418,13 @@ async function loadState() {
     renderWorkspace();
   }
   if (state.connected) refreshModels();
+  if (Array.isArray(data.interrupted_runs) && data.interrupted_runs.length && !state.isGenerating) {
+    const run = data.interrupted_runs[0];
+    state.resumableRunId = run.run_id;
+    renderResumeBanner();
+    pushMessage({ role: 'notice', text: 'An unfinished run was interrupted. Open the Resume prompt below the chat to continue it.' });
+    renderWorkspace(true);
+  }
 }
 
 async function openSession(sid) {
@@ -2631,11 +3443,29 @@ async function openSession(sid) {
     state.openTools = new Set();
     state.openToolGroups = new Set();
     state.openThinking = new Set();
+    state.openWork = new Set();
     if (data.session) {
       if (data.session.mode === 'Act' || data.session.mode === 'Plan') {
         state.mode = data.session.mode === 'Act' ? 'Build' : 'Plan';
       }
       if (data.session.model) state.model = data.session.model;
+      state.workspaceId = data.session.workspace_id || '';
+      state.workspaceName = data.session.workspace_name || '';
+      state.projectPath = data.session.workspace_id
+        ? (data.session.workspace_root || data.session.project_folder || '')
+        : '';
+      state.conversationMode = state.workspaceId ? 'project' : 'general';
+      state.gitBranch = '';
+      state.files = [];
+      state.diff = null;
+      if (state.projectPath) {
+        try { state.gitBranch = (await BRIDGE.get_git_branch()) || ''; } catch (err) { state.gitBranch = ''; }
+      }
+      updateProjectUI();
+      if (state.projectPath) {
+        refreshFiles();
+        if (state.inspectorTab === 'diff') loadDiff();
+      }
     }
     const rebuilt = reconstructMessages(data.messages || []);
     state.messages = rebuilt.messages;
@@ -2651,22 +3481,123 @@ async function openSession(sid) {
   }
 }
 
+function applyWorkspaceState(res) {
+  state.workspaceId = (res && res.workspace_id) || '';
+  state.projectPath = (res && res.project_folder) || '';
+  state.workspaceName = (res && res.workspace && res.workspace.name) || '';
+  state.conversationMode = (res && res.conversation_mode) || (state.workspaceId ? 'project' : 'general');
+  state.gitBranch = (res && res.branch) || '';
+  state.files = [];
+  state.diff = null;
+  updateProjectUI();
+}
+
+function renderWorkspaceModal() {
+  if (!$('workspaceModal')) return;
+  const current = state.workspaces.find((w) => w.id === state.workspaceId);
+  $('workspaceCurrent').textContent = state.workspaceId && state.projectPath
+    ? 'This conversation is a project conversation using ' + (state.workspaceName || current?.name || 'workspace') + ' · ' + state.projectPath
+    : 'This conversation is general. No workspace is attached.';
+  $('workspaceDetachBtn').style.display = state.workspaceId ? 'inline-flex' : 'none';
+  const list = $('workspaceList');
+  list.innerHTML = '';
+  if (!state.workspaces.length) {
+    const empty = document.createElement('div');
+    empty.className = 'inspector-note';
+    empty.textContent = 'No workspaces yet. Add a folder below to create or link one.';
+    list.appendChild(empty);
+  }
+  for (const workspace of state.workspaces) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'workspace-item' + (workspace.id === state.workspaceId ? ' active' : '');
+    const name = document.createElement('span');
+    name.className = 'workspace-item-name';
+    name.textContent = workspace.name || basename(workspace.root_path || '') || 'Workspace';
+    const path = document.createElement('span');
+    path.className = 'workspace-item-path' + (workspace.exists === false ? ' workspace-item-missing' : '');
+    path.textContent = workspace.root_path + (workspace.exists === false ? ' (folder not found)' : '');
+    item.appendChild(name);
+    item.appendChild(path);
+    item.addEventListener('click', () => attachWorkspace(workspace.id));
+    list.appendChild(item);
+  }
+  $('workspaceError').textContent = '';
+}
+
+async function refreshWorkspaces() {
+  if (!BRIDGE || typeof BRIDGE.workspaces_list !== 'function') return;
+  try {
+    const res = await BRIDGE.workspaces_list();
+    if (res && res.ok) state.workspaces = res.workspaces || [];
+  } catch (err) { /* ignore */ }
+}
+
+async function openWorkspaceModal() {
+  await refreshWorkspaces();
+  renderWorkspaceModal();
+  $('workspaceModal').classList.add('open');
+}
+
+async function attachWorkspace(workspaceId) {
+  if (!BRIDGE || typeof BRIDGE.set_workspace !== 'function') return;
+  try {
+    const res = await BRIDGE.set_workspace(workspaceId);
+    if (!res || !res.ok) {
+      $('workspaceError').textContent = (res && res.error) || 'Could not change workspace.';
+      return;
+    }
+    applyWorkspaceState(res);
+    state.messages = state.messages || [];
+    renderAll();
+    if (state.projectPath) {
+      refreshFiles();
+      if (state.inspectorTab === 'diff') loadDiff();
+    }
+    $('workspaceModal').classList.remove('open');
+    showToast(state.projectPath
+      ? 'Workspace attached: ' + (state.workspaceName || basename(state.projectPath))
+      : 'General conversation');
+  } catch (err) {
+    $('workspaceError').textContent = 'Workspace change failed: ' + err.message;
+  }
+}
+
 async function chooseFolder() {
+  await openWorkspaceModal();
+}
+
+async function browseWorkspaceFolder() {
   try {
     const path = await BRIDGE.select_folder();
-    if (!path) return;
-    const res = await BRIDGE.set_project_folder(path);
-    state.projectPath = path;
-    state.gitBranch = (res && res.branch) || '';
-    state.files = [];
-    state.diff = null;
-    updateProjectUI();
-    renderAll();
-    refreshFiles();
-    if (state.inspectorTab === 'diff') loadDiff();
-    showToast('Mounted ' + basename(path));
+    if (path) $('workspacePathInput').value = path;
   } catch (err) {
-    showToast('Folder picker failed: ' + err.message);
+    $('workspaceError').textContent = 'Folder picker failed: ' + err.message;
+  }
+}
+
+async function createWorkspaceFromModal() {
+  const name = ($('workspaceNameInput').value || '').trim();
+  const path = ($('workspacePathInput').value || '').trim();
+  const createDir = !!$('workspaceCreateDirCheck').checked;
+  $('workspaceError').textContent = '';
+  if (!path) {
+    $('workspaceError').textContent = 'Enter a folder path or browse for one.';
+    return;
+  }
+  try {
+    const res = await BRIDGE.create_workspace(name, path, createDir);
+    if (!res || !res.ok) {
+      $('workspaceError').textContent = (res && res.error) || 'Could not create workspace.';
+      return;
+    }
+    state.workspaces = res.workspaces || state.workspaces;
+    $('workspaceNameInput').value = '';
+    $('workspacePathInput').value = '';
+    $('workspaceCreateDirCheck').checked = false;
+    await attachWorkspace(res.workspace.id);
+  } catch (err) {
+    $('workspaceError').textContent = 'Workspace creation failed: ' + err.message;
   }
 }
 
@@ -2684,13 +3615,22 @@ async function newSession() {
   state.openTools = new Set();
   state.openToolGroups = new Set();
   state.openThinking = new Set();
+  state.openWork = new Set();
   state.sessionTokens = 0;
   state.cost = 0;
+  state.workspaceId = '';
+  state.workspaceName = '';
+  state.projectPath = '';
+  state.conversationMode = 'general';
+  state.gitBranch = '';
+  state.files = [];
+  state.diff = null;
   promptInput.focus();
   closeMobileSidebar();
   if (BRIDGE) {
     try { await BRIDGE.clear_session(); } catch (err) { /* ignore */ }
   }
+  updateProjectUI();
   renderAll();
 }
 
@@ -2705,6 +3645,7 @@ function applyTheme(theme) {
   $('themeSelect').value = value;
   state.theme = value;
   try { localStorage.setItem('cal_ai_theme', value); } catch (err) { /* ignore */ }
+  if (state.projectPath && state.files && state.files.length) renderInspector();
 }
 
 function applyTitlebar(enabled) {
@@ -2847,10 +3788,34 @@ function closeMobileSidebar() {
   $('sidebarScrim').classList.remove('open');
 }
 
+function setLeftSidebarOpen(open) {
+  state.leftSidebarOpen = !!open;
+  const button = $('sidebarToggleBtn');
+  if (window.innerWidth <= 720) {
+    $('sidebar').classList.toggle('open', state.leftSidebarOpen);
+    $('sidebarScrim').classList.toggle('open', state.leftSidebarOpen);
+  } else {
+    appEl.classList.toggle('left-collapsed', !state.leftSidebarOpen);
+  }
+  if (button) {
+    button.classList.toggle('active', state.leftSidebarOpen);
+    button.setAttribute('aria-expanded', String(state.leftSidebarOpen));
+  }
+}
+
 // ---------- events ----------
 
 function bindEvents() {
   $('inspectorToggleBtn').addEventListener('click', () => setInspectorOpen(!state.drawerOpen));
+  $('sidebarToggleBtn').addEventListener('click', () => {
+    if (window.innerWidth <= 720) setLeftSidebarOpen(!$('sidebar').classList.contains('open'));
+    else setLeftSidebarOpen(!state.leftSidebarOpen);
+  });
+  $('subagentsBar').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.subagentsBarOpen) closeSubagentsPopover();
+    else openSubagentsPopover();
+  });
   $('settingsProSwitch').addEventListener('click', () => setTier(!state.proMode));
 
   $$('.ins-tab').forEach((tab) => {
@@ -2867,6 +3832,9 @@ function bindEvents() {
   $('newSessionBtn').addEventListener('click', newSession);
   $('chooseFolderBtn').addEventListener('click', chooseFolder);
   $('stepFolder').addEventListener('click', chooseFolder);
+  $('workspaceDetachBtn').addEventListener('click', () => attachWorkspace(null));
+  $('workspaceBrowseBtn').addEventListener('click', browseWorkspaceFolder);
+  $('workspaceCreateBtn').addEventListener('click', createWorkspaceFromModal);
   $('stepModel').addEventListener('click', () => {
     providerBackTarget = 'main';
     showProviderView('main');
@@ -2894,8 +3862,33 @@ function bindEvents() {
   });
 
   $('persistBtn').addEventListener('click', () => setPersistent(!state.persistent));
-  $('settingsPersistSwitch').addEventListener('click', () => setPersistent(!state.persistent));
   $('settingsAutoSkillsSwitch').addEventListener('click', () => setAutoUpdateSkills(!state.autoUpdateSkills));
+  const uploadBtn = $('uploadFileBtn');
+  const uploadInput = $('fileUploadInput');
+  if (uploadBtn && uploadInput) {
+    uploadBtn.addEventListener('click', () => uploadInput.click());
+    uploadInput.addEventListener('change', async () => {
+      const files = Array.from(uploadInput.files || []);
+      uploadInput.value = '';
+      for (const file of files) await uploadFileFromInput(file);
+    });
+  }
+  const autoExtract = $('settingsAutoExtractSwitch');
+  if (autoExtract) autoExtract.addEventListener('click', () => saveFileSettings({ auto_extract: state.fileConfig.auto_extract === false }));
+  const ocrSwitch = $('settingsOcrSwitch');
+  if (ocrSwitch) ocrSwitch.addEventListener('click', () => saveFileSettings({ ocr_enabled: state.fileConfig.ocr_enabled === false }));
+  const thresholdInput = $('settingsDirectThreshold');
+  if (thresholdInput) thresholdInput.addEventListener('change', () => saveFileSettings({ max_direct_context_tokens: parseInt(thresholdInput.value, 10) || 6000 }));
+  const maxUploadInput = $('settingsMaxUploadMb');
+  if (maxUploadInput) maxUploadInput.addEventListener('change', () => saveFileSettings({ max_upload_bytes: Math.max(1, parseInt(maxUploadInput.value, 10) || 50) * 1024 * 1024 }));
+  const modalMd = $('uploadModalMdBtn');
+  if (modalMd) modalMd.addEventListener('click', () => { if (state.uploadModalFileId) openExtractedView(state.uploadModalFileId, 'md'); });
+  const modalTxt = $('uploadModalTxtBtn');
+  if (modalTxt) modalTxt.addEventListener('click', () => { if (state.uploadModalFileId) openExtractedView(state.uploadModalFileId, 'txt'); });
+  const modalDownload = $('uploadModalDownloadBtn');
+  if (modalDownload) modalDownload.addEventListener('click', () => { if (state.uploadModalFileId) downloadExtracted(state.uploadModalFileId, state.uploadModalFormat); });
+  const modalOpen = $('uploadModalOpenBtn');
+  if (modalOpen) modalOpen.addEventListener('click', () => { if (state.uploadModalFileId) openUploadFile(state.uploadModalFileId, 'original'); });
   $('settingsTitlebarSwitch').addEventListener('click', () => setTitlebar(!state.titlebar));
 
   $('skillsNavBtn').addEventListener('click', () => setAppView('skills'));
@@ -3093,10 +4086,27 @@ function bindEvents() {
         return;
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendMessage();
-    } else if (e.key === 'Escape') {
+    if (e.key === 'Enter') {
+      if (e.altKey) {
+        e.preventDefault();
+        if (state.isGenerating) stopAndSend();
+        else sendMessage();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        if (state.isGenerating) enqueueComposer();
+        else sendMessage();
+        return;
+      }
+      if (!e.shiftKey) {
+        e.preventDefault();
+        if (state.isGenerating) steerComposer();
+        else sendMessage();
+        return;
+      }
+    }
+    if (e.key === 'Escape') {
       if (menuOpen) {
         e.preventDefault();
         slashMenu.classList.remove('open');
@@ -3149,6 +4159,7 @@ function bindEvents() {
     if (!e.target.closest('#statusApprovalBtn') && !e.target.closest('#approvalMenu')) closeApprovalMenu();
     if (!e.target.closest('.composer-shell')) slashMenu.classList.remove('open');
     if (!e.target.closest('.model-picker')) closeModelMenu();
+    if (!e.target.closest('.subagents-bar-wrap')) closeSubagentsPopover();
   });
 
   window.addEventListener('resize', closeApprovalMenu);
@@ -3182,10 +4193,6 @@ function bindEvents() {
     if (BRIDGE) BRIDGE.window_toggle_maximize();
   });
 
-  $('mobileMenuBtn').addEventListener('click', () => {
-    $('sidebar').classList.toggle('open');
-    $('sidebarScrim').classList.toggle('open');
-  });
   $('sidebarScrim').addEventListener('click', closeMobileSidebar);
 
   $('themeSelect').addEventListener('change', () => {

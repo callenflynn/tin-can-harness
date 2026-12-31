@@ -10,3 +10,37 @@ High-level layout of the Python source in `src/`.
 - `tools.py` — filesystem and shell tools. `realpath` resolution rejects anything outside the project folder (`..`, absolute paths, symlink escapes). `edit_file` requires exactly one match. `write_file`/`edit_file`/`run_command` require approval.
 - `store.py` — SQLite session store (messages, tool calls, token usage) under the user data folder, plus JSON settings.
 - `ui/` — plain HTML/CSS/JS UI. Bundled `marked` and `DOMPurify`; strict CSP; no remote content.
+
+## Progressive disclosure and context resources
+
+`src/context.py` builds a compact discovery index at initialization from
+metadata only: skills, user and project instructions, manifest resources,
+and memory files. Full contents load on activation (`context_load`,
+`skill_view`), and individual supporting files load with `context_read` or
+`skill_read_file`. The system prompt keeps the global safety rules first and
+adds the compact index plus small core memory. Subagents get their own
+compact index and authorized tools, never the main conversation.
+
+See [context.md](context.md) for the full design, skill layout, manifest
+format, and context statistics.
+
+## Uploaded file processing
+
+Uploads are stored unchanged under the application data directory, extracted in
+an isolated worker subprocess, and converted to Markdown and plain text.
+Small documents are attached directly to the agent context; large documents
+are chunked and searched with `file_*` tools. Records, chunks, and session
+attachments use the existing SQLite store (`uploaded_files`, `file_chunks`,
+`session_files`). Subagents receive only delegated file ids. See
+[files.md](files.md) for the pipeline, engines, tools, settings, and security
+rules.
+
+## Conversations and optional workspaces
+
+Conversations are conversation-first: `sessions.workspace_id` is nullable and
+`conversation_mode` defaults to `general`. Optional workspaces live in the
+`workspaces` table; project conversations link to one workspace and pass its
+folder to the agent. General conversations pass no folder: chat answers stay in
+the conversation, explicit user paths still work, and relative filesystem
+paths return a clear error. Subagent prompts and tools follow the same rules.
+See [conversations.md](conversations.md) for migration, API, UI, and behavior.
