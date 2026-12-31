@@ -73,6 +73,7 @@ class Store:
                 session_id TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT,
+                thinking TEXT,
                 tool_calls TEXT,
                 tool_call_id TEXT,
                 usage TEXT,
@@ -97,6 +98,9 @@ class Store:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(messages)")}
         if "tool_call_id" not in cols:
             self.conn.execute("ALTER TABLE messages ADD COLUMN tool_call_id TEXT")
+            self.conn.commit()
+        if "thinking" not in cols:
+            self.conn.execute("ALTER TABLE messages ADD COLUMN thinking TEXT")
             self.conn.commit()
 
     def _load_settings(self) -> None:
@@ -186,14 +190,16 @@ class Store:
         tool_calls: list[dict] | None = None,
         tool_call_id: str | None = None,
         usage: dict | None = None,
+        thinking: str | None = None,
     ) -> int:
         cur = self.conn.execute(
-            "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, usage, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages (session_id, role, content, thinking, tool_calls, tool_call_id, usage, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session_id,
                 role,
                 content,
+                thinking,
                 json.dumps(tool_calls) if tool_calls is not None else None,
                 tool_call_id,
                 json.dumps(usage) if usage is not None else None,
@@ -209,7 +215,7 @@ class Store:
 
     def get_messages(self, session_id: str) -> list[dict]:
         rows = self.conn.execute(
-            "SELECT id, role, content, tool_calls, tool_call_id, usage, created_at "
+            "SELECT id, role, content, thinking, tool_calls, tool_call_id, usage, created_at "
             "FROM messages WHERE session_id = ? ORDER BY id ASC",
             (session_id,),
         ).fetchall()

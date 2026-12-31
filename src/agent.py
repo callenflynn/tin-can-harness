@@ -394,6 +394,7 @@ class Agent:
         self._lock = threading.Lock()
         self._pending_approval_call: dict | None = None
         self._stream_tool_calls: list[dict] = []
+        self._stream_thinking: list[str] = []
         self.final_content = None
         self.final_usage = None
         self.tool_call_count = 0
@@ -481,12 +482,13 @@ class Agent:
             pass
 
     def _log_message(
-        self, role: str, content: str | None, tool_calls=None, tool_call_id: str | None = None, usage=None
+        self, role: str, content: str | None, tool_calls=None, tool_call_id: str | None = None,
+        usage=None, thinking: str | None = None
     ) -> None:
         if self.store and self.session_id:
             try:
                 self.store.append_message(
-                    self.session_id, role, content, tool_calls, tool_call_id, usage
+                    self.session_id, role, content, tool_calls, tool_call_id, usage, thinking=thinking
                 )
             except Exception:
                 # The session can be deleted while a step is still running.
@@ -547,6 +549,8 @@ class Agent:
 
             tools = self._available_tools()
             self._stream_tool_calls = []
+            self._stream_thinking = []
+            self._emit({"type": "thinking_start"})
             try:
                 content, usage = self.api.stream(
                     messages, tools, self.model, self._stream_event,
@@ -567,6 +571,7 @@ class Agent:
                 self.final_usage = usage
                 self._emit({"type": "usage", "usage": usage})
 
+            thinking = "".join(self._stream_thinking)
             tool_calls = list(self._stream_tool_calls)
             if tool_calls:
                 signature = json.dumps(
@@ -582,8 +587,15 @@ class Agent:
                 return
             if repeat_count >= 3:
                 if content and content.strip():
-                    self._log_message("assistant", content, [], usage=usage)
-                    self._emit({"type": "assistant_message", "content": content, "tool_calls": []})
+                    self._log_message("assistant", content, [], usage=usage, thinking=thinking or None)
+                    self._emit(
+                        {
+                            "type": "assistant_message",
+                            "content": content,
+                            "tool_calls": [],
+                            "thinking": thinking,
+                        }
+                    )
                     self.final_content = content
                 self._emit(
                     {
@@ -598,8 +610,16 @@ class Agent:
                 "assistant", content or None,
                 [{"id": c.get("id"), "name": c.get("name"), "arguments": c.get("arguments", "")} for c in tool_calls],
                 usage=usage,
+                thinking=thinking or None,
             )
-            self._emit({"type": "assistant_message", "content": content or "", "tool_calls": tool_calls})
+            self._emit(
+                {
+                    "type": "assistant_message",
+                    "content": content or "",
+                    "tool_calls": tool_calls,
+                    "thinking": thinking,
+                }
+            )
             if content and content.strip():
                 self.final_content = content
 
@@ -675,10 +695,15 @@ class Agent:
         kind = event.get("type")
         if kind == "content":
             self._emit(event)
+        elif kind == "thinking":
+            delta = event.get("delta") or ""
+            if delta:
+                self._stream_thinking.append(delta)
+                self._emit({"type": "thinking", "delta": delta})
         elif kind == "tool_call":
             self._stream_tool_calls.append(event["call"])
             self._emit({"type": "tool_call_line", "call": event["call"], "state": "?"})
-        elif kind == "rate_limited":
+        elif kind in ("rate_limited", "retrying"):
             self._emit(event)
 
     def _run_tool(self, call: dict) -> str:

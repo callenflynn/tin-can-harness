@@ -90,6 +90,39 @@ def _response_detail(resp: httpx.Response, limit: int = 200) -> str:
         return ""
 
 
+def _delta_text(value) -> str:
+    """Return plain text from a streamed content or reasoning field."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts: list[str] = []
+        for part in value:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                text = part.get("text") or part.get("thinking") or part.get("content")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    if isinstance(value, dict):
+        text = value.get("text") or value.get("content")
+        return text if isinstance(text, str) else ""
+    return ""
+
+
+def _thinking_delta(delta: dict) -> str:
+    """Return reasoning text from a streamed delta, if any.
+
+    Providers name the field differently: reasoning_content (DeepSeek, CAL AI),
+    reasoning (OpenRouter) or thinking (Anthropic-compatible proxies).
+    """
+    for key in ("reasoning_content", "reasoning", "thinking"):
+        text = _delta_text(delta.get(key))
+        if text:
+            return text
+    return ""
+
+
 class ApiError(Exception):
     def __init__(self, status: int | None, message: str):
         super().__init__(message)
@@ -303,9 +336,13 @@ class ApiClient:
                     if not isinstance(choice, dict):
                         continue
                     delta = choice.get("delta") or {}
-                    if delta.get("content"):
-                        on_event({"type": "content", "delta": delta["content"]})
-                        content_parts.append(delta["content"])
+                    thinking = _thinking_delta(delta)
+                    if thinking:
+                        on_event({"type": "thinking", "delta": thinking})
+                    text = _delta_text(delta.get("content"))
+                    if text:
+                        on_event({"type": "content", "delta": text})
+                        content_parts.append(text)
                         full = "".join(content_parts)
                         cut = _text_loop_cut(full)
                         if cut is not None:
@@ -378,6 +415,9 @@ class ApiClient:
             if not isinstance(choice, dict):
                 continue
             message = choice.get("message") or {}
+            thinking = _thinking_delta(message)
+            if thinking:
+                on_event({"type": "thinking", "delta": thinking})
             text = message.get("content")
             if isinstance(text, list):
                 text = "".join(

@@ -69,6 +69,8 @@ const state = {
   streamingMsg: null,
   openTools: new Set(),
   openToolGroups: new Set(),
+  openThinking: new Set(),
+  openFolders: new Set(),
   sessionTokens: 0,
   cost: 0,
   slashIndex: 0,
@@ -357,7 +359,16 @@ function pushMessage(msg) {
 
 function ensureStreaming() {
   if (!state.streamingMsg || !state.streamingMsg.streaming) {
-    state.streamingMsg = pushMessage({ role: 'assistant', text: '', tools: [], streaming: true });
+    state.streamingMsg = pushMessage({
+      role: 'assistant',
+      text: '',
+      tools: [],
+      streaming: true,
+      thinking: '',
+      thinkingActive: false,
+      thinkingStart: null,
+      thinkingMs: 0,
+    });
   }
   return state.streamingMsg;
 }
@@ -395,8 +406,66 @@ function ensureTool(call, msg) {
 }
 
 function finalizeStreaming() {
-  if (state.streamingMsg && state.streamingMsg.streaming) state.streamingMsg.streaming = false;
+  if (state.streamingMsg && state.streamingMsg.streaming) {
+    state.streamingMsg.streaming = false;
+    finishThinking(state.streamingMsg);
+  }
   state.streamingMsg = null;
+}
+
+function finishThinking(msg) {
+  if (!msg || !msg.thinkingActive) return;
+  msg.thinkingActive = false;
+  if (msg.thinkingStart) msg.thinkingMs = Math.max(0, Date.now() - msg.thinkingStart);
+}
+
+function thinkingSeconds(msg) {
+  if (msg.thinkingMs) return Math.max(1, Math.round(msg.thinkingMs / 1000));
+  if (msg.thinkingActive && msg.thinkingStart) return Math.max(1, Math.round((Date.now() - msg.thinkingStart) / 1000));
+  return 0;
+}
+
+function buildThinkingBlock(msg, msgIndex) {
+  if (!msg.thinking && !msg.thinkingActive) return null;
+  const key = String(msgIndex);
+  const details = document.createElement('details');
+  details.className = 'thinking-block' + (msg.thinkingActive ? ' active' : '');
+  details.open = state.openThinking.has(key);
+  if (msg.streaming && msg.thinkingActive) details.dataset.live = '1';
+
+  const summary = document.createElement('summary');
+  summary.className = 'thinking-summary';
+  const label = document.createElement('span');
+  label.className = 'thinking-label';
+  label.textContent = msg.thinkingActive
+    ? 'Thinking'
+    : (thinkingSeconds(msg) ? 'Thought for ' + thinkingSeconds(msg) + 's' : 'Thought');
+  if (msg.thinkingActive) {
+    const dots = document.createElement('span');
+    dots.className = 'thinking-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    dots.innerHTML = '<i></i><i></i><i></i>';
+    label.appendChild(dots);
+  }
+  const meta = document.createElement('span');
+  meta.className = 'thinking-meta';
+  meta.textContent = msg.thinkingActive ? 'live' : (details.open ? 'hide' : 'show');
+  summary.appendChild(label);
+  summary.appendChild(meta);
+  summary.addEventListener('click', (event) => {
+    event.preventDefault();
+    details.open = !details.open;
+    if (details.open) state.openThinking.add(key);
+    else state.openThinking.delete(key);
+    meta.textContent = details.open ? 'hide' : 'show';
+  });
+
+  const body = document.createElement('div');
+  body.className = 'thinking-body';
+  body.textContent = msg.thinking || '';
+  details.appendChild(summary);
+  details.appendChild(body);
+  return details;
 }
 
 function reconstructMessages(rows) {
@@ -416,7 +485,7 @@ function reconstructMessages(rows) {
       continue;
     }
     if (row.role === 'assistant') {
-      const msg = { role: 'assistant', text: row.content || '', tools: [], streaming: false };
+      const msg = { role: 'assistant', text: row.content || '', thinking: row.thinking || '', tools: [], streaming: false };
       for (const call of row.tool_calls || []) {
         const tool = {
           id: call.id || newToolId(),
@@ -537,6 +606,7 @@ async function confirmDeleteSession() {
     state.messages = [];
     state.streamingMsg = null;
     state.openTools = new Set();
+    state.openThinking = new Set();
     state.sessionTokens = 0;
     state.cost = 0;
     state.pendingApproval = false;
@@ -751,6 +821,8 @@ function renderWorkspace(forceBottom) {
       role.className = 'msg-role';
       role.textContent = 'Cal AI';
       wrap.appendChild(role);
+      const thinkingBlock = buildThinkingBlock(msg, msgIndex);
+      if (thinkingBlock) wrap.appendChild(thinkingBlock);
       if (msg.text || msg.streaming || !(msg.tools && msg.tools.length)) {
         const body = document.createElement('div');
         body.className = 'msg-body' + (msg.streaming ? ' streaming' : '');
@@ -1053,6 +1125,12 @@ function updateStreamingNode() {
       syncStreamingHtml(node, html);
       node.__streamedHtml = html;
     }
+    const liveThinking = messagesEl.querySelectorAll('.thinking-block[data-live="1"] .thinking-body');
+    if (liveThinking.length) {
+      const thinkingBody = liveThinking[liveThinking.length - 1];
+      const thinkingText = current.thinking || '';
+      if (thinkingBody.textContent !== thinkingText) thinkingBody.textContent = thinkingText;
+    }
     if (stick) scrollToBottom();
   });
 }
@@ -1187,6 +1265,111 @@ function updateProjectUI() {
 
 // ---------- inspector ----------
 
+const CHEVRON_SVG = '<svg class="folder-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+const FOLDER_SVG = '<svg class="folder-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+const FILE_SVG = '<svg class="file-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7z"/><path d="M14 2v5h5"/></svg>';
+
+function fileKind(name) {
+  const base = String(name || '').split('/').pop().toLowerCase();
+  const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
+  if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return 'js';
+  if (['ts', 'tsx'].includes(ext)) return 'ts';
+  if (ext === 'py') return 'py';
+  if (['css', 'scss', 'less', 'sass'].includes(ext)) return 'css';
+  if (['html', 'htm', 'vue', 'svelte'].includes(ext)) return 'html';
+  if (['json', 'yaml', 'yml', 'toml', 'xml', 'ini', 'env'].includes(ext)) return 'data';
+  if (['md', 'txt', 'rst'].includes(ext)) return 'doc';
+  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp'].includes(ext)) return 'img';
+  if (['sh', 'bash', 'zsh', 'ps1', 'bat'].includes(ext) || base === 'dockerfile' || base === 'makefile') return 'sh';
+  return '';
+}
+
+function countTreeFiles(node) {
+  let count = node.files.length;
+  node.dirs.forEach((child) => { count += countTreeFiles(child); });
+  return count;
+}
+
+function buildFileTree(files) {
+  const root = { dirs: new Map(), files: [] };
+  for (const file of files || []) {
+    const parts = String((file && file.name) || '').split('/').filter(Boolean);
+    if (!parts.length) continue;
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const part = parts[i];
+      if (!node.dirs.has(part)) {
+        node.dirs.set(part, { path: parts.slice(0, i + 1).join('/'), dirs: new Map(), files: [] });
+      }
+      node = node.dirs.get(part);
+    }
+    node.files.push({ name: file.name, base: parts[parts.length - 1], flag: file.flag || '' });
+  }
+  return root;
+}
+
+function appendFileTree(node, depth, container) {
+  const dirNames = Array.from(node.dirs.keys()).sort((a, b) => a.localeCompare(b));
+  for (const dirName of dirNames) {
+    const child = node.dirs.get(dirName);
+    const key = child.path;
+    const open = state.openFolders.has(key);
+    const folder = document.createElement('div');
+    folder.className = 'folder-node' + (open ? ' open' : '');
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'folder-row';
+    head.style.paddingLeft = (8 + depth * 14) + 'px';
+    head.setAttribute('aria-expanded', String(open));
+    head.innerHTML = CHEVRON_SVG + FOLDER_SVG;
+    const label = document.createElement('span');
+    label.className = 'folder-name';
+    label.textContent = dirName;
+    const count = document.createElement('span');
+    count.className = 'folder-count';
+    count.textContent = String(countTreeFiles(child));
+    head.appendChild(label);
+    head.appendChild(count);
+    const children = document.createElement('div');
+    children.className = 'folder-children';
+    children.hidden = !open;
+    head.addEventListener('click', () => {
+      const next = !state.openFolders.has(key);
+      if (next) state.openFolders.add(key);
+      else state.openFolders.delete(key);
+      folder.classList.toggle('open', next);
+      children.hidden = !next;
+      head.setAttribute('aria-expanded', String(next));
+    });
+    folder.appendChild(head);
+    folder.appendChild(children);
+    container.appendChild(folder);
+    appendFileTree(child, depth + 1, children);
+  }
+  for (const file of node.files) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'file-row';
+    row.title = file.name;
+    row.style.paddingLeft = (8 + depth * 14) + 'px';
+    const kind = fileKind(file.base);
+    const icon = document.createElement('span');
+    icon.className = 'file-icon-wrap' + (kind ? ' ext-' + kind : '');
+    icon.innerHTML = FILE_SVG;
+    const name = document.createElement('span');
+    name.className = 'file-name';
+    name.textContent = file.base;
+    const flag = document.createElement('span');
+    flag.className = 'file-flag ' + (file.flag || '');
+    flag.textContent = file.flag === 'mod' ? 'M' : file.flag === 'add' ? 'A' : '';
+    row.appendChild(icon);
+    row.appendChild(name);
+    row.appendChild(flag);
+    row.addEventListener('click', () => attachFile(file.name));
+    container.appendChild(row);
+  }
+}
+
 function renderInspector() {
   inspectorBody.innerHTML = '';
   const note = (text) => {
@@ -1201,26 +1384,10 @@ function renderInspector() {
     if (!state.projectPath) { note('Choose a project folder to list files.'); return; }
     if (!state.files.length) { note('No files found in ' + state.projectPath + '.'); return; }
     note('Click any file to attach @context to your message.');
-    state.files.forEach((file) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'file-row';
-      row.title = file.name;
-      const name = document.createElement('span');
-      name.textContent = file.name;
-      name.style.flex = '1';
-      name.style.minWidth = '0';
-      name.style.overflow = 'hidden';
-      name.style.textOverflow = 'ellipsis';
-      name.style.whiteSpace = 'nowrap';
-      const flag = document.createElement('span');
-      flag.className = 'file-flag ' + (file.flag || '');
-      flag.textContent = file.flag === 'mod' ? 'M' : file.flag === 'add' ? 'A' : '';
-      row.appendChild(name);
-      row.appendChild(flag);
-      row.addEventListener('click', () => attachFile(file.name));
-      inspectorBody.appendChild(row);
-    });
+    const tree = document.createElement('div');
+    tree.className = 'file-tree';
+    appendFileTree(buildFileTree(state.files), 0, tree);
+    inspectorBody.appendChild(tree);
   } else if (state.inspectorTab === 'diff') {
     if (!state.projectPath) { note('Choose a project folder to see git changes.'); return; }
     if (!state.diff) { note('Loading diff…'); return; }
@@ -2170,8 +2337,32 @@ window.__calOnEvent = function (event) {
   }
   if (type === 'content') {
     const msg = ensureStreaming();
+    if (msg.thinkingActive) {
+      finishThinking(msg);
+      msg.text = (msg.text || '') + (event.delta || '');
+      renderWorkspace(isNearBottom());
+      return;
+    }
     msg.text = (msg.text || '') + (event.delta || '');
     updateStreamingNode(msg);
+    return;
+  }
+  if (type === 'thinking_start') {
+    const msg = ensureStreaming();
+    msg.thinkingActive = true;
+    if (!msg.thinkingStart) msg.thinkingStart = Date.now();
+    renderWorkspace();
+    return;
+  }
+  if (type === 'thinking') {
+    const msg = ensureStreaming();
+    if (!msg.thinkingActive) {
+      msg.thinkingActive = true;
+      msg.thinkingStart = Date.now();
+    }
+    msg.thinking = (msg.thinking || '') + (event.delta || '');
+    if (!messagesEl.querySelector('.thinking-block[data-live="1"]')) renderWorkspace();
+    else updateStreamingNode(msg);
     return;
   }
   if (type === 'tool_call_line') {
@@ -2186,10 +2377,12 @@ window.__calOnEvent = function (event) {
       if (last && last.role === 'assistant' && !last.streaming && !last.text && last.tools && last.tools.length) {
         msg = last;
       } else {
-        msg = pushMessage({ role: 'assistant', text: '', tools: [], streaming: false });
+        msg = pushMessage({ role: 'assistant', text: '', tools: [], streaming: false, thinking: '', thinkingActive: false });
       }
     }
     if (event.content) msg.text = event.content;
+    if (event.thinking) msg.thinking = event.thinking;
+    finishThinking(msg);
     msg.streaming = false;
     state.streamingMsg = null;
     for (const call of event.tool_calls || []) ensureTool(call, msg);
@@ -2437,6 +2630,7 @@ async function openSession(sid) {
     state.pendingApproval = false;
     state.openTools = new Set();
     state.openToolGroups = new Set();
+    state.openThinking = new Set();
     if (data.session) {
       if (data.session.mode === 'Act' || data.session.mode === 'Plan') {
         state.mode = data.session.mode === 'Act' ? 'Build' : 'Plan';
@@ -2489,6 +2683,7 @@ async function newSession() {
   state.streamingMsg = null;
   state.openTools = new Set();
   state.openToolGroups = new Set();
+  state.openThinking = new Set();
   state.sessionTokens = 0;
   state.cost = 0;
   promptInput.focus();

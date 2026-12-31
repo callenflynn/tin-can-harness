@@ -97,3 +97,65 @@ def test_stream_returns_sse_content_and_tool_calls():
     assert usage is None
     calls = [event["call"] for event in events if event["type"] == "tool_call"]
     assert calls == [{"id": "call_1", "name": "list_dir", "arguments": '{"path":"."}'}]
+
+
+def test_stream_emits_thinking_deltas_before_content():
+    body = _sse(
+        {"choices": [{"delta": {"reasoning_content": "Let me "}}]},
+        {"choices": [{"delta": {"reasoning_content": "think."}}]},
+        {"choices": [{"delta": {"content": "42"}}]},
+    )
+
+    def handler(request):
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Chunks(body)
+        )
+
+    events: list[dict] = []
+    client = _client(handler)
+    try:
+        content, usage = client.stream([{"role": "user", "content": "hi"}], [], "model", events.append)
+    finally:
+        client.close()
+    assert content == "42"
+    assert [event["type"] for event in events] == ["thinking", "thinking", "content"]
+    assert "".join(e["delta"] for e in events if e["type"] == "thinking") == "Let me think."
+
+
+def test_stream_reads_alternate_reasoning_keys():
+    body = _sse(
+        {"choices": [{"delta": {"reasoning": "hmm "}}]},
+        {"choices": [{"delta": {"thinking": "ok", "content": "Done"}}]},
+    )
+
+    def handler(request):
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Chunks(body)
+        )
+
+    events: list[dict] = []
+    client = _client(handler)
+    try:
+        content, usage = client.stream([{"role": "user", "content": "hi"}], [], "model", events.append)
+    finally:
+        client.close()
+    assert content == "Done"
+    assert "".join(e["delta"] for e in events if e["type"] == "thinking") == "hmm ok"
+
+
+def test_json_response_keeps_reasoning():
+    body = json.dumps({"choices": [{"message": {"content": "Hi", "reasoning_content": "hmm"}}]}).encode()
+
+    def handler(request):
+        return httpx.Response(
+            200, headers={"content-type": "application/json"}, stream=Chunks(body)
+        )
+
+    events: list[dict] = []
+    client = _client(handler)
+    try:
+        content, usage = client.stream([{"role": "user", "content": "hi"}], [], "model", events.append)
+    finally:
+        client.close()
+    assert content == "Hi"
+    assert [event["type"] for event in events] == ["thinking", "content"]
