@@ -46,19 +46,21 @@ def _clear_web_cache() -> None:
 def _qt_window_actions():
     """Build a QObject that runs window actions on the Qt GUI thread."""
     try:
-        from PyQt6.QtCore import QObject, pyqtSignal
+        from PyQt6.QtCore import Qt, QObject, pyqtSignal
     except Exception:
         return None
 
     class WindowActions(QObject):
         startMove = pyqtSignal()
         toggleMax = pyqtSignal()
+        setFrameless = pyqtSignal(bool)
 
         def __init__(self):
             super().__init__()
             self.window = None
             self.startMove.connect(self._on_start_move)
             self.toggleMax.connect(self._on_toggle_max)
+            self.setFrameless.connect(self._on_set_frameless)
 
         def _native(self):
             win = self.window
@@ -79,6 +81,17 @@ def _qt_window_actions():
             if native.isMaximized():
                 native.showNormal()
             else:
+                native.showMaximized()
+
+        def _on_set_frameless(self, frameless):
+            native = self._native()
+            if native is None:
+                return
+            was_maximized = native.isMaximized()
+            native.frameless = bool(frameless)
+            native.setWindowFlag(Qt.WindowType.FramelessWindowHint, bool(frameless))
+            native.show()
+            if was_maximized:
                 native.showMaximized()
 
     return WindowActions()
@@ -108,6 +121,7 @@ class Bridge:
             self.approval = "Smart"
         self.persistent = bool(self.settings.get("persistent"))
         self.theme = self.settings.get("theme") or "ember"
+        self.titlebar = self.settings.get("titlebar", True) is not False
         self.base_url = self.settings.get("base_url") or DEFAULT_BASE_URL
         self.auto_update_skills = self.settings.get(
             "auto_update_skills", self.skill_manager.status()["auto_update_skills"]
@@ -195,6 +209,7 @@ class Bridge:
             "base_url": self.base_url,
             "provider": self.provider,
             "theme": self.theme,
+            "titlebar": self.titlebar,
             "mode": self.mode,
             "approval": self.approval,
             "persistent": self.persistent,
@@ -292,7 +307,7 @@ class Bridge:
 
     def save_settings(self, settings):
         for key in ("theme", "mode", "model", "approval", "persistent", "auto_update_skills",
-                     "ponytail_mode"):
+                     "ponytail_mode", "titlebar"):
             if key in settings and settings[key] is not None:
                 self.settings[key] = settings[key]
                 self.store.set(key, settings[key])
@@ -314,9 +329,12 @@ class Bridge:
         ponytail_mode = self.settings.get("ponytail_mode")
         if ponytail_mode in ("", "lite", "full", "ultra", "off"):
             self.ponytail_mode = ponytail_mode or ""
+        self.titlebar = self.settings.get("titlebar", True) is not False
         self.store.set("mode", self.mode)
         if "auto_update_skills" in settings:
             self.skill_manager.set_auto_update(self.auto_update_skills)
+        if "titlebar" in settings:
+            self._apply_titlebar()
         return {"ok": True}
 
     def get_git_branch(self, path=None):
@@ -706,6 +724,13 @@ class Bridge:
             pass
         return {"ok": True}
 
+    def _apply_titlebar(self):
+        if self.window_actions is not None and self.window_actions.window is not None:
+            try:
+                self.window_actions.setFrameless.emit(not self.titlebar)
+            except Exception:
+                pass
+
 
 def main():
     _clear_web_cache()
@@ -718,7 +743,7 @@ def main():
         width=1200,
         height=800,
         min_size=(900, 600),
-        frameless=True,
+        frameless=not bridge.titlebar,
         easy_drag=False,
         background_color="#09090b",
         text_select=True,

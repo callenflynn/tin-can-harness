@@ -56,6 +56,7 @@ const state = {
   keyringAvailable: null,
   keyringMessage: null,
   theme: 'ember',
+  titlebar: true, // true = OS titlebar shown, false = borderless window with in-app controls
   projectPath: '',
   gitBranch: '',
   attachments: [],
@@ -2332,6 +2333,7 @@ async function loadState() {
   state.sessionTokens = 0;
 
   applyTheme(data.theme || 'ember');
+  applyTitlebar(data.titlebar !== false);
   updateProjectUI();
   renderAll();
   renderAttachments();
@@ -2443,6 +2445,23 @@ function applyTheme(theme) {
   $('themeSelect').value = value;
   state.theme = value;
   try { localStorage.setItem('cal_ai_theme', value); } catch (err) { /* ignore */ }
+}
+
+function applyTitlebar(enabled) {
+  state.titlebar = enabled !== false;
+  document.body.classList.toggle('native-titlebar', state.titlebar);
+  const toggle = $('settingsTitlebarSwitch');
+  if (toggle) toggle.classList.toggle('on', state.titlebar);
+}
+
+function setTitlebar(enabled) {
+  applyTitlebar(!!enabled);
+  if (BRIDGE) {
+    BRIDGE.save_settings({ titlebar: state.titlebar }).then((result) => {
+      if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Settings update failed.');
+    }).catch((err) => showToast('Could not change the titlebar: ' + err.message));
+  }
+  showToast(state.titlebar ? 'Titlebar ON — system window titlebar' : 'Titlebar OFF — borderless window');
 }
 
 function setTier(isPro) {
@@ -2597,6 +2616,7 @@ function bindEvents() {
   $('persistBtn').addEventListener('click', () => setPersistent(!state.persistent));
   $('settingsPersistSwitch').addEventListener('click', () => setPersistent(!state.persistent));
   $('settingsAutoSkillsSwitch').addEventListener('click', () => setAutoUpdateSkills(!state.autoUpdateSkills));
+  $('settingsTitlebarSwitch').addEventListener('click', () => setTitlebar(!state.titlebar));
 
   $('skillsNavBtn').addEventListener('click', () => setAppView('skills'));
   $$('[data-skills-tab]').forEach((tab) => tab.addEventListener('click', () => {

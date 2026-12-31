@@ -7,7 +7,7 @@
   <title>Cal AI</title>
   <link rel="stylesheet" href="css/main.css" />
 </head>
-<body>
+<body class="native-titlebar">
   <div class="ambient-bg"><div class="bg-art-layer" id="bgArtLayer"></div></div>
 
   <div class="app" id="app">
@@ -441,6 +441,10 @@
           <option value="github-dark">GitHub Dark</option>
           <option value="phtalo">Phtalo</option>
         </select>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)" title="Turn off for a borderless window">Titlebar</span>
+        <button type="button" class="toggle-switch" id="settingsTitlebarSwitch" aria-label="Toggle window titlebar" title="Turn off for a borderless window"></button>
       </div>
     </div>
   </div>

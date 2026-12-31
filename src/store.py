@@ -17,6 +17,7 @@ KEYRING_KEY = "api_key"
 DEFAULT_SETTINGS = {
     "base_url": "https://ai.callen.page/v1",
     "theme": "ember",
+    "titlebar": True,
     "mode": "Plan",
     "approval": "Smart",
     "persistent": False,
