@@ -166,6 +166,8 @@ class ApiClient:
 
         last_error: Exception | None = None
         for attempt in range(MAX_429_RETRIES + 1):
+            if should_cancel and should_cancel():
+                raise ApiError(None, "Request cancelled.")
             try:
                 with self._client.stream(
                     "POST", "/chat/completions", json=payload, headers=self._headers()
@@ -199,6 +201,8 @@ class ApiClient:
                     f"API error {exc.response.status_code}: {exc.response.text[:200]}",
                 ) from exc
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.NetworkError) as exc:
+                if should_cancel and should_cancel():
+                    raise ApiError(None, "Request cancelled.") from exc
                 last_error = exc
                 if attempt < MAX_429_RETRIES:
                     on_event({
@@ -210,6 +214,8 @@ class ApiClient:
                     continue
                 raise ApiError(None, f"Unable to reach the API: {exc}") from exc
             except httpx.HTTPError as exc:
+                if should_cancel and should_cancel():
+                    raise ApiError(None, "Request cancelled.") from exc
                 raise ApiError(None, f"Unable to reach the API: {exc}") from exc
 
         raise ApiError(None, str(last_error) or "Request failed")
@@ -228,56 +234,66 @@ class ApiClient:
         content_parts: list[str] = []
         usage: dict | None = None
         pending: dict[int, dict] = {}
+        cancelled = False
 
-        for raw in resp.iter_lines():
-            if should_cancel and should_cancel():
-                break
-            if not raw:
-                continue
-            line = raw.strip()
-            if not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if not data:
-                continue
-            if data == "[DONE]":
-                break
-            try:
-                chunk = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(chunk, dict):
-                continue
-            if chunk.get("usage"):
-                usage = chunk["usage"]
-            for choice in chunk.get("choices") or []:
-                if not isinstance(choice, dict):
+        try:
+            for raw in resp.iter_lines():
+                if should_cancel and should_cancel():
+                    cancelled = True
+                    break
+                if not raw:
                     continue
-                delta = choice.get("delta") or {}
-                if delta.get("content"):
-                    on_event({"type": "content", "delta": delta["content"]})
-                    content_parts.append(delta["content"])
-                for tc in delta.get("tool_calls") or []:
-                    if not isinstance(tc, dict):
+                line = raw.strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data:
+                    continue
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
+                for choice in chunk.get("choices") or []:
+                    if not isinstance(choice, dict):
                         continue
-                    index = tc.get("index", 0)
-                    entry = pending.setdefault(
-                        index,
-                        {"id": None, "name": None, "arguments": ""},
-                    )
-                    if tc.get("id"):
-                        entry["id"] = tc["id"]
-                    func = tc.get("function") or {}
-                    name = func.get("name")
-                    if name:
-                        if not entry["name"]:
-                            entry["name"] = name
-                        elif not entry["name"].endswith(name):
-                            entry["name"] += name
-                    if func.get("arguments"):
-                        entry["arguments"] += func["arguments"]
+                    delta = choice.get("delta") or {}
+                    if delta.get("content"):
+                        on_event({"type": "content", "delta": delta["content"]})
+                        content_parts.append(delta["content"])
+                    for tc in delta.get("tool_calls") or []:
+                        if not isinstance(tc, dict):
+                            continue
+                        index = tc.get("index", 0)
+                        entry = pending.setdefault(
+                            index,
+                            {"id": None, "name": None, "arguments": ""},
+                        )
+                        if tc.get("id"):
+                            entry["id"] = tc["id"]
+                        func = tc.get("function") or {}
+                        name = func.get("name")
+                        if name:
+                            if not entry["name"]:
+                                entry["name"] = name
+                            elif not entry["name"].endswith(name):
+                                entry["name"] += name
+                        if func.get("arguments"):
+                            entry["arguments"] += func["arguments"]
+        except Exception:
+            # Closing the response to stop a run interrupts the read. Keep the
+            # text already streamed instead of treating it as a network failure.
+            if not (should_cancel and should_cancel()):
+                raise
+            cancelled = True
 
-        cancelled = bool(should_cancel and should_cancel())
+        if should_cancel and should_cancel():
+            cancelled = True
         if not cancelled:
             base_id = int(time.time() * 1000)
             for index in sorted(pending):

@@ -529,6 +529,9 @@ class Agent:
 
             tool_calls = list(self._stream_tool_calls)
             self.tool_call_count += len(tool_calls)
+            if self._stop.is_set() and not (content and content.strip()) and not tool_calls:
+                # Stopped before any text arrived; do not save an empty reply.
+                return
             self._log_message(
                 "assistant", content or None,
                 [{"id": c.get("id"), "name": c.get("name"), "arguments": c.get("arguments", "")} for c in tool_calls],
