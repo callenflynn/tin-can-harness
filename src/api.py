@@ -7,6 +7,7 @@ Handles /models, streaming /chat/completions with tool calls, 429 retries
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Callable
 
@@ -14,6 +15,27 @@ import httpx
 
 DEFAULT_BASE_URL = "https://ai.callen.page/v1"
 MAX_429_RETRIES = 2
+# A model stuck in a text loop repeats the same short phrase many times.
+TEXT_LOOP_NGRAM = 5
+TEXT_LOOP_REPEATS = 6
+
+
+def _text_loop_cut(text: str) -> int | None:
+    """Return a cut offset when the text repeats one phrase too often, else None."""
+    window = text[-1500:]
+    words = list(re.finditer(r"[A-Za-z0-9']+", window.lower()))
+    if len(words) < 40:
+        return None
+    starts = [word.start() for word in words]
+    seen: dict[tuple[str, ...], list[int]] = {}
+    for i in range(len(words) - TEXT_LOOP_NGRAM + 1):
+        gram = tuple(word.group(0) for word in words[i:i + TEXT_LOOP_NGRAM])
+        occurrences = seen.setdefault(gram, [])
+        occurrences.append(i)
+        if len(occurrences) >= TEXT_LOOP_REPEATS:
+            cut = len(text) - len(window) + starts[occurrences[1]]
+            return cut if cut > 0 else None
+    return None
 # Phase budgets: connects and writes are fast; a streamed answer can run long.
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
 
@@ -238,6 +260,8 @@ class ApiClient:
 
         try:
             for raw in resp.iter_lines():
+                if cancelled:
+                    break
                 if should_cancel and should_cancel():
                     cancelled = True
                     break
@@ -266,6 +290,11 @@ class ApiClient:
                     if delta.get("content"):
                         on_event({"type": "content", "delta": delta["content"]})
                         content_parts.append(delta["content"])
+                        full = "".join(content_parts)
+                        cut = _text_loop_cut(full)
+                        if cut is not None:
+                            content_parts[:] = [full[:cut].rstrip()]
+                            cancelled = True
                     for tc in delta.get("tool_calls") or []:
                         if not isinstance(tc, dict):
                             continue

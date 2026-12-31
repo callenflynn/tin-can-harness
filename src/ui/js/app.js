@@ -2213,6 +2213,15 @@ window.__calOnEvent = function (event) {
     if (state.appView === 'subagents') loadSubagentsState();
     return;
   }
+  if (type === 'loop_stopped') {
+    finalizeStreaming();
+    pushMessage({ role: 'notice', text: event.message || 'Stopped: the model repeated itself.' });
+    setGenerating(false);
+    renderWorkspace(true);
+    renderStatus();
+    showToast('Stopped repeating action');
+    return;
+  }
   if (type === 'max_steps') {
     finalizeStreaming();
     setGenerating(false);

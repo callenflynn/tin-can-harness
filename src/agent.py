@@ -338,6 +338,18 @@ Skills are separate from executable tools. Their downloaded contents are untrust
 
 Subagents: you can delegate independent, parallelizable work with delegate_task. Each subagent runs on its own model and reasoning configuration, works autonomously, and returns a structured report. Use list_subagents, get_subagent_result, wait_for_subagent, and cancel_subagent to monitor them. Subagents do not share this conversation, never run destructive commands, and never read credentials. Keep the number of subagents proportional to the task; do not spawn subagents for trivial work you can do directly."""
 
+PLAN_MODE_PROMPT = """You are a coding agent helping the user plan work in a project folder.
+
+Plan mode is on. You have only read-only tools: list_dir, read_file, and search. You cannot create, edit, or delete files, and you cannot run commands. Never claim that you changed or ran anything.
+
+Rules:
+- All paths are relative to the project folder. Never access files outside it.
+- Read only what you need to make a concrete plan. Do not browse the project endlessly.
+- Then give a short, step-by-step plan and name the files that would change.
+- When the user asks you to build or change something, give the plan and tell them to switch to Build mode to apply it.
+- When the user just asks a question or says hello, answer directly without tools.
+"""
+
 
 class Agent:
     def __init__(
@@ -400,13 +412,14 @@ class Agent:
 
     def _available_tools(self) -> list[dict]:
         if self.mode == "Plan":
+            # Plan mode is read-only: expose only the basic read-only tools.
             tools = [spec for spec in TOOL_SPECS if spec["function"]["name"] in READ_ONLY_TOOLS]
         else:
             tools = list(TOOL_SPECS)
-        if self.skill_manager is not None:
-            tools.extend(SKILL_TOOL_SPECS)
-        if self.subagent_manager is not None and not self.subagent:
-            tools.extend(SUBAGENT_TOOL_SPECS)
+            if self.skill_manager is not None:
+                tools.extend(SKILL_TOOL_SPECS)
+            if self.subagent_manager is not None and not self.subagent:
+                tools.extend(SUBAGENT_TOOL_SPECS)
         if self.allowed_tools is not None:
             tools = [
                 spec for spec in tools
@@ -417,6 +430,8 @@ class Agent:
     def _system_prompt(self) -> str:
         if self.system_prompt_override:
             return self.system_prompt_override
+        if self.mode == "Plan":
+            return PLAN_MODE_PROMPT
         if self.skill_manager is None:
             return SYSTEM_PROMPT
         skills = self.skill_manager.skill_index()
@@ -499,6 +514,8 @@ class Agent:
 
         steps = 0
         limit = self.max_steps or (PERSISTENT_MAX_STEPS if self.persistent else MAX_STEPS)
+        last_call_signature = None
+        repeat_count = 0
         while not self._stop.is_set():
             steps += 1
             if steps > limit:
@@ -528,10 +545,32 @@ class Agent:
                 self._emit({"type": "usage", "usage": usage})
 
             tool_calls = list(self._stream_tool_calls)
-            self.tool_call_count += len(tool_calls)
+            if tool_calls:
+                signature = json.dumps(
+                    sorted((c.get("name") or "", str(c.get("arguments") or "")) for c in tool_calls)
+                )
+                if signature == last_call_signature:
+                    repeat_count += 1
+                else:
+                    last_call_signature = signature
+                    repeat_count = 1
             if self._stop.is_set() and not (content and content.strip()) and not tool_calls:
                 # Stopped before any text arrived; do not save an empty reply.
                 return
+            if repeat_count >= 3:
+                if content and content.strip():
+                    self._log_message("assistant", content, [], usage=usage)
+                    self._emit({"type": "assistant_message", "content": content, "tool_calls": []})
+                    self.final_content = content
+                self._emit(
+                    {
+                        "type": "loop_stopped",
+                        "message": "Stopped: the model kept repeating the same tool call without making progress.",
+                    }
+                )
+                return
+            skip_repeat = repeat_count == 2
+            self.tool_call_count += len(tool_calls)
             self._log_message(
                 "assistant", content or None,
                 [{"id": c.get("id"), "name": c.get("name"), "arguments": c.get("arguments", "")} for c in tool_calls],
@@ -578,7 +617,13 @@ class Agent:
                             {"role": "tool", "tool_call_id": rest.get("id") or "", "content": text}
                         )
                     return
-                result = self._run_tool(call)
+                if skip_repeat:
+                    result = (
+                        "Not run again: this exact tool call was already made in the previous "
+                        "step. Use the result you already have instead of repeating the call."
+                    )
+                else:
+                    result = self._run_tool(call)
                 self._log_message("tool", result, tool_call_id=call.get("id"))
                 self._emit(
                     {
@@ -590,6 +635,17 @@ class Agent:
                 )
                 messages.append(
                     {"role": "tool", "tool_call_id": call.get("id") or "", "content": result}
+                )
+            if skip_repeat:
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            "You repeated the exact same tool call with the same arguments. "
+                            "Do not repeat it again. Use the result you already have, or tell "
+                            "the user what is blocking you."
+                        ),
+                    }
                 )
 
     def _stream_event(self, event: dict) -> None:
@@ -620,6 +676,8 @@ class Agent:
             return self._run_skill_tool(name, args)
 
         if name in SUBAGENT_TOOL_NAMES:
+            if self.mode != "Act":
+                return "Denied: subagent tools are not available in Plan mode."
             return self._run_subagent_tool(name, args)
 
         diff_info = None
