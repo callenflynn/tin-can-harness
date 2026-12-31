@@ -79,6 +79,16 @@ class Store:
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+            CREATE TABLE IF NOT EXISTS subagent_runs (
+                subagent_id TEXT PRIMARY KEY,
+                task TEXT,
+                status TEXT NOT NULL,
+                model TEXT,
+                reasoning TEXT,
+                report TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
             """
         )
         self.conn.commit()
@@ -211,6 +221,43 @@ class Store:
             item["usage"] = json.loads(item["usage"]) if item["usage"] else None
             out.append(item)
         return out
+
+    # subagent runs
+
+    def save_subagent_run(self, subagent_id: str, task: str, status: str,
+                          model: str, reasoning: str, report: dict) -> None:
+        self.conn.execute(
+            "INSERT INTO subagent_runs (subagent_id, task, status, model, reasoning, report, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(subagent_id) DO UPDATE SET status=excluded.status, model=excluded.model, "
+            "reasoning=excluded.reasoning, report=excluded.report, updated_at=excluded.updated_at",
+            (
+                subagent_id, task, status, model, reasoning,
+                json.dumps(report), now(), now(),
+            ),
+        )
+        self.conn.commit()
+
+    def list_subagent_runs(self) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM subagent_runs ORDER BY updated_at DESC"
+        ).fetchall()
+        out = []
+        for r in rows:
+            item = dict(r)
+            item["report"] = json.loads(item["report"]) if item["report"] else None
+            out.append(item)
+        return out
+
+    def recover_subagent_runs(self) -> int:
+        """Mark any 'running'/'pending' subagent runs as interrupted after a restart."""
+        cur = self.conn.execute(
+            "UPDATE subagent_runs SET status='interrupted', updated_at=? "
+            "WHERE status IN ('running', 'pending')",
+            (now(),),
+        )
+        self.conn.commit()
+        return cur.rowcount
 
     def close(self) -> None:
         self.conn.close()

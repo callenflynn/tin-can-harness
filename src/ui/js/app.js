@@ -46,6 +46,7 @@ const state = {
   mode: 'Plan', // Plan | Build (backend uses Plan | Act)
   perms: 'Smart', // Manual | Smart | Auto
   persistent: false,
+  autoUpdateSkills: true,
   onboardingDone: false,
   model: '',
   models: [],
@@ -67,10 +68,29 @@ const state = {
   pendingApproval: false,
   streamingMsg: null,
   openTools: new Set(),
+  openToolGroups: new Set(),
   sessionTokens: 0,
   cost: 0,
   slashIndex: 0,
   toastTimer: null,
+  appView: 'chat',
+  skillsTab: 'discover',
+  skillsInstalled: [],
+  skillsCatalog: [],
+  skillsStatus: null,
+  skillsRepo: 'https://github.com/mattpocock/skills',
+  skillsLoading: false,
+  skillsError: '',
+  skillsViewed: {},
+  skillsResources: {},
+  subagentsTab: 'tasks',
+  subagents: [],
+  subagentsConfig: null,
+  subagentsModels: [],
+  subagentsUsage: null,
+  subagentsLoading: false,
+  subagentsError: '',
+  subagentsExpanded: new Set(),
 };
 
 const PROVIDER_META = {
@@ -166,6 +186,13 @@ function escapeHtml(text) {
     .replace(/"/g, '&quot;');
 }
 
+function formatDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString();
+}
+
 function parseArgs(raw) {
   if (!raw) return {};
   if (typeof raw === 'object') return raw;
@@ -224,6 +251,40 @@ function toolInfo(tool) {
   else if (tool.name === 'list_dir') { verb = 'List'; target = args.path || '.'; }
   else if (tool.name === 'search') { verb = 'Search'; target = args.pattern || ''; }
   return (verb + ' ' + target).trim();
+}
+
+function toolGroupSummary(tools) {
+  const labels = {
+    run_command: ['Ran', 'command', 'commands'],
+    read_file: ['Read', 'file', 'files'],
+    list_dir: ['Listed', 'folder', 'folders'],
+    search: ['Searched', 'once', 'times'],
+    write_file: ['Changed', 'file', 'files'],
+    edit_file: ['Changed', 'file', 'files'],
+  };
+  const counts = new Map();
+  for (const tool of tools) {
+    const label = labels[tool.name] || [tool.name || 'Used tool', '', ''];
+    const key = label.join('|');
+    const entry = counts.get(key) || { label, count: 0 };
+    entry.count++;
+    counts.set(key, entry);
+  }
+  const summary = Array.from(counts.values()).map(({ label, count }) => {
+    if (label[1] === 'once') return count === 1 ? label[0] + ' once' : label[0] + ' ' + count + ' ' + label[2];
+    return label[0] + ' ' + count + (label[1] ? ' ' + (count === 1 ? label[1] : label[2]) : '');
+  }).join(' · ');
+
+  const statuses = new Map();
+  for (const tool of tools) {
+    let status;
+    if (tool.result == null) status = tool.approval && tool.approval.decision === 'pending' ? 'awaiting approval' : 'running';
+    else if (toolFailed(tool)) status = 'failed';
+    else status = 'done';
+    statuses.set(status, (statuses.get(status) || 0) + 1);
+  }
+  const status = Array.from(statuses, ([name, count]) => count + ' ' + name).join(' · ');
+  return { summary, status };
 }
 
 function toolFailed(tool) {
@@ -701,9 +762,41 @@ function renderWorkspace(forceBottom) {
         }
         wrap.appendChild(body);
       }
-      for (let toolIndex = 0; toolIndex < (msg.tools || []).length; toolIndex++) {
-        wrap.appendChild(buildToolCard(msgIndex, toolIndex));
-        const approvalCard = buildApprovalCard(msg.tools[toolIndex]);
+      const tools = msg.tools || [];
+      if (tools.length > 1) {
+        const group = document.createElement('details');
+        const groupKey = String(msgIndex);
+        const { summary, status } = toolGroupSummary(tools);
+        group.className = 'tool-group';
+        group.open = state.openToolGroups.has(groupKey);
+        const heading = document.createElement('summary');
+        heading.className = 'tool-group-summary';
+        heading.addEventListener('click', () => {
+          if (group.open) state.openToolGroups.delete(groupKey);
+          else state.openToolGroups.add(groupKey);
+        });
+        const label = document.createElement('span');
+        label.textContent = summary;
+        const meta = document.createElement('span');
+        meta.className = 'tool-group-meta';
+        meta.textContent = status;
+        heading.appendChild(label);
+        heading.appendChild(meta);
+        const items = document.createElement('div');
+        items.className = 'tool-group-items';
+        group.appendChild(heading);
+        group.appendChild(items);
+        for (let toolIndex = 0; toolIndex < tools.length; toolIndex++) {
+          items.appendChild(buildToolCard(msgIndex, toolIndex));
+        }
+        wrap.appendChild(group);
+        tools.forEach((tool) => {
+          const approvalCard = buildApprovalCard(tool);
+          if (approvalCard) wrap.appendChild(approvalCard);
+        });
+      } else if (tools.length === 1) {
+        wrap.appendChild(buildToolCard(msgIndex, 0));
+        const approvalCard = buildApprovalCard(tools[0]);
         if (approvalCard) wrap.appendChild(approvalCard);
       }
     } else if (msg.role === 'notice') {
@@ -1224,12 +1317,603 @@ function renderInspector() {
   }
 }
 
+
 function renderAll() {
   renderSessions();
   renderWorkspace();
   renderStatus();
   renderModelSelect();
   renderInspector();
+}
+
+function setAppView(view) {
+  const isSkills = view === 'skills';
+  const isSubagents = view === 'subagents';
+  state.appView = isSkills ? 'skills' : (isSubagents ? 'subagents' : 'chat');
+  const skillsOpen = state.appView === 'skills';
+  const subagentsOpen = state.appView === 'subagents';
+  $('workspace').hidden = skillsOpen || subagentsOpen;
+  $('composerWrap').hidden = skillsOpen || subagentsOpen;
+  $('statusbar').hidden = skillsOpen || subagentsOpen;
+  $('skillsView').hidden = !skillsOpen;
+  $('subagentsView').hidden = !subagentsOpen;
+  $('inspector').hidden = skillsOpen || subagentsOpen;
+  $('skillsNavBtn').classList.toggle('active', skillsOpen);
+  $('skillsNavBtn').setAttribute('aria-current', skillsOpen ? 'page' : 'false');
+  $('subagentsNavBtn').classList.toggle('active', subagentsOpen);
+  $('subagentsNavBtn').setAttribute('aria-current', subagentsOpen ? 'page' : 'false');
+  if (skillsOpen) {
+    closeMobileSidebar();
+    loadSkillsState();
+    if (!state.skillsCatalog.length && !state.skillsLoading) {
+      discoverSkills(); // auto-load the default marketplace source on first open
+    }
+    renderSkills();
+  }
+  if (subagentsOpen) {
+    closeMobileSidebar();
+    loadSubagentsState();
+  }
+}
+
+
+function currentSkillItems() {
+  return state.skillsTab === 'installed' ? state.skillsInstalled : state.skillsCatalog;
+}
+
+
+function renderSkills() {
+  const installedTab = state.skillsTab === 'installed';
+  $('skillsDiscoverTab').classList.toggle('active', !installedTab);
+  $('skillsInstalledTab').classList.toggle('active', installedTab);
+  $('skillsDiscoverTab').setAttribute('aria-selected', String(!installedTab));
+  $('skillsInstalledTab').setAttribute('aria-selected', String(installedTab));
+  $('skillsRepoControls').hidden = installedTab;
+
+  const items = currentSkillItems();
+  const categories = [...new Set(items.map((item) => item.category).filter(Boolean))].sort();
+  const categorySelect = $('skillsCategorySelect');
+  const selectedCategory = categorySelect.value;
+  categorySelect.innerHTML = '<option value="">All categories</option>' + categories
+    .map((category) => '<option value="' + escapeHtml(category) + '">' + escapeHtml(category) + '</option>')
+    .join('');
+  categorySelect.value = categories.includes(selectedCategory) ? selectedCategory : '';
+
+  const query = $('skillsSearchInput').value.trim().toLowerCase();
+  const category = categorySelect.value;
+  const filtered = items.filter((item) => {
+    const text = [item.name, item.description, item.category, item.source, item.license]
+      .filter(Boolean).join(' ').toLowerCase();
+    return (!query || text.includes(query)) && (!category || item.category === category);
+  });
+  const list = $('skillsList');
+  list.innerHTML = '';
+  if (state.skillsLoading) {
+    list.innerHTML = '<div class="skills-empty">Loading skills…</div>';
+  } else if (state.skillsError) {
+    list.innerHTML = '<div class="skills-empty skills-error">' + escapeHtml(state.skillsError) + '</div>';
+  } else if (!filtered.length) {
+    const emptyText = installedTab ? 'No installed skills match this filter.' : 'Explore a GitHub repository to discover skills.';
+    list.innerHTML = '<div class="skills-empty">' + emptyText + '</div>';
+  } else {
+    list.innerHTML = filtered.map((item) => {
+      const name = item.name || 'Unnamed skill';
+      const installed = installedTab || item.installed;
+      const enabled = item.enabled !== false;
+      const available = item.available !== false;
+      const dependencies = Array.isArray(item.dependencies) ? item.dependencies : [];
+      const details = state.skillsViewed[name];
+      const source = item.source || item.repository || item.repo_url || state.skillsRepo;
+      const license = typeof item.license === 'string'
+        ? item.license
+        : item.license && (item.license.name || item.license.spdx_id);
+      const actions = [];
+      if (installedTab || installed) {
+        if (available) {
+          actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="toggle" data-skill-name="' + escapeHtml(name) + '">' + (enabled ? 'Disable' : 'Enable') + '</button>');
+        }
+        if (item.update_available) actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="update" data-skill-name="' + escapeHtml(name) + '">Update</button>');
+        actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="uninstall" data-skill-name="' + escapeHtml(name) + '">Uninstall</button>');
+      } else {
+        actions.push('<button type="button" class="modal-submit" data-skill-action="install" data-skill-name="' + escapeHtml(name) + '" data-skill-path="' + escapeHtml(item.path || item.skill_path || '') + '" data-skill-repo="' + escapeHtml(item.repository || item.repo_url || state.skillsRepo) + '"' + (available ? '' : ' disabled') + '>Install</button>');
+      }
+      if (installed && available) {
+        actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="view" data-skill-name="' + escapeHtml(name) + '">' + (details ? 'Hide instructions' : 'View instructions') + '</button>');
+      }
+      const dependencyText = dependencies.length ? dependencies.join(', ') : 'None listed';
+      const detailsBlock = details
+        ? '<div class="skills-details">' +
+          '<div class="skills-details-title">Details</div>' +
+          '<dl class="skills-meta">' +
+          (item.commit ? '<div><dt>Installed commit</dt><dd class="mono">' + escapeHtml(item.commit.slice(0, 12)) + '</dd></div>' : '') +
+          (item.installed_at ? '<div><dt>Installed</dt><dd>' + escapeHtml(formatDate(item.installed_at)) + '</dd></div>' : '') +
+          (item.last_successful_update ? '<div><dt>Last updated</dt><dd>' + escapeHtml(formatDate(item.last_successful_update)) + '</dd></div>' : '') +
+          (item.compatibility ? '<div><dt>Compatibility</dt><dd>' + escapeHtml(typeof item.compatibility === 'string' ? item.compatibility : JSON.stringify(item.compatibility)) + '</dd></div>' : '') +
+          (Array.isArray(item.allowed_tools) && item.allowed_tools.length ? '<div><dt>Allowed tools (info only)</dt><dd>' + escapeHtml(item.allowed_tools.join(', ')) + '</dd></div>' : '') +
+          '</dl>' +
+          (Array.isArray(item.update_history) && item.update_history.length
+            ? '<div class="skills-details-title">Update history</div>' +
+              '<ul class="skills-history">' + item.update_history.map((entry) =>
+                '<li><span class="mono">' + escapeHtml((entry.to || '').slice(0, 12)) + '</span> ' + escapeHtml(formatDate(entry.at)) + (entry.from ? ' <span class="skills-from">from ' + escapeHtml(entry.from.slice(0, 12)) + '</span>' : '') + '</li>'
+              ).join('') + '</ul>'
+            : '') +
+          '<div class="skills-details-title">Instructions</div>' +
+          '<pre class="skills-instructions">' + escapeHtml(details.content || '') + '</pre>' +
+          (Array.isArray(state.skillsResources[name]) && state.skillsResources[name].length
+            ? '<div class="skills-details-title">Supporting resources</div>' +
+              '<ul class="skills-resources">' + state.skillsResources[name].map((res) =>
+                '<li class="mono">' + escapeHtml(res) + '</li>'
+              ).join('') + '</ul>'
+            : '') +
+          '</div>'
+        : '';
+      return '<article class="skills-card">' +
+        '<div class="skills-card-top"><div><h2>' + escapeHtml(name) + '</h2>' +
+        '<p>' + escapeHtml(item.description || 'No description provided.') + '</p></div>' +
+        '<span class="skills-state-pill ' + (available ? (enabled ? 'enabled' : 'disabled') : 'disabled') + '">' + (available ? (installed ? (enabled ? 'Enabled' : 'Disabled') : escapeHtml(item.category || 'Available')) : 'Unavailable') + '</span></div>' +
+        (item.reason ? '<p class="skills-unavailable">' + escapeHtml(item.reason) + '</p>' : '') +
+        '<dl class="skills-meta">' +
+        '<div><dt>Source</dt><dd>' + escapeHtml(source) + '</dd></div>' +
+        '<div><dt>License</dt><dd>' + escapeHtml(license || 'Not specified') + '</dd></div>' +
+        '<div><dt>Dependencies</dt><dd>' + escapeHtml(dependencyText) + '</dd></div>' +
+        (installed ? '<div><dt>Version</dt><dd class="mono">' + escapeHtml((item.commit || '').slice(0, 12)) + '</dd></div>' : '') +
+        '</dl><div class="skills-card-actions">' + actions.join('') + '</div>' + detailsBlock + '</article>';
+    }).join('');
+  }
+
+  const status = $('skillsStatus');
+  const managerStatus = state.skillsStatus;
+  const statusParts = [];
+  if (managerStatus && managerStatus.syncing) statusParts.push('Updating default skills in the background…');
+  if (managerStatus && managerStatus.updater_error) statusParts.push(managerStatus.updater_error);
+  status.classList.toggle('skills-status-error', Boolean(managerStatus && managerStatus.updater_error));
+  if (managerStatus && managerStatus.last_sync) statusParts.push('Last sync: ' + managerStatus.last_sync);
+  const unavailableDefaults = managerStatus && Array.isArray(managerStatus.defaults)
+    ? managerStatus.defaults.filter((item) => item.available === false)
+    : [];
+  unavailableDefaults.forEach((item) => {
+    statusParts.push((item.skill_path || item.name || 'Default skill') + ': ' + (item.reason || 'unavailable'));
+  });
+  status.textContent = statusParts.join(' · ');
+}
+
+async function loadSkillsState() {
+  if (!BRIDGE) return;
+  state.skillsLoading = true;
+  state.skillsError = '';
+  renderSkills();
+  try {
+    const result = await BRIDGE.skills_state();
+    state.skillsInstalled = result.installed || [];
+    state.skillsStatus = result.status || {};
+  } catch (err) {
+    state.skillsError = 'Could not load installed skills: ' + err.message;
+  } finally {
+    state.skillsLoading = false;
+    renderSkills();
+  }
+}
+
+async function discoverSkills(repository) {
+  if (!BRIDGE) return;
+  state.skillsRepo = repository || $('skillsRepoInput').value.trim();
+  $('skillsRepoInput').value = state.skillsRepo;
+  state.skillsLoading = true;
+  state.skillsError = '';
+  state.skillsCatalog = [];
+  renderSkills();
+  try {
+    const result = await BRIDGE.skills_discover(state.skillsRepo);
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Repository discovery failed.');
+    const installedByName = new Map(state.skillsInstalled.map((item) => [item.name, item]));
+    state.skillsCatalog = (result.skills || []).map((item) => {
+      const installed = installedByName.get(item.name);
+      return installed ? {
+        ...item,
+        installed: true,
+        enabled: installed.enabled,
+        available: installed.available,
+        reason: installed.reason,
+        update_available: installed.update_available,
+      } : item;
+    });
+  } catch (err) {
+    state.skillsError = 'Could not discover skills: ' + err.message;
+  } finally {
+    state.skillsLoading = false;
+    renderSkills();
+  }
+}
+
+async function runSkillAction(action, button) {
+  const name = button.dataset.skillName;
+  const repo = button.dataset.skillRepo;
+  const path = button.dataset.skillPath;
+  button.disabled = true;
+  state.skillsError = '';
+  try {
+    let result;
+    if (action === 'install') result = await BRIDGE.skills_install(repo, path, name);
+    else if (action === 'toggle') result = await BRIDGE.skills_enable(name, state.skillsInstalled.find((item) => item.name === name)?.enabled === false);
+    else if (action === 'uninstall') result = await BRIDGE.skills_uninstall(name);
+    else if (action === 'update') result = await BRIDGE.skills_update(name);
+    else if (action === 'view') {
+      if (state.skillsViewed[name]) {
+        delete state.skillsViewed[name];
+        delete state.skillsResources[name];
+      } else {
+        result = await BRIDGE.skills_view(name);
+        if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Could not load skill instructions.');
+        state.skillsViewed[name] = result.skill;
+        try {
+          const resources = await BRIDGE.skills_resources(name);
+          state.skillsResources[name] = (resources && resources.ok) ? (resources.resources || []) : [];
+        } catch (err) {
+          state.skillsResources[name] = [];
+        }
+      }
+      renderSkills();
+      return;
+    }
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Skill action failed.');
+    await loadSkillsState();
+    if (action === 'install' && state.skillsTab === 'discover') {
+      state.skillsCatalog = state.skillsCatalog.map((item) => item.name === name ? { ...item, installed: true, enabled: true } : item);
+    }
+    const messages = { install: 'Installed ', toggle: 'Updated settings for ', uninstall: 'Uninstalled ', update: 'Updated ' };
+    showToast((messages[action] || 'Changed ') + name);
+  } catch (err) {
+    state.skillsError = 'Could not ' + action + ' ' + name + ': ' + err.message;
+  } finally {
+    renderSkills();
+    button.disabled = false;
+  }
+}
+
+async function checkSkillUpdates() {
+  state.skillsLoading = true;
+  state.skillsError = '';
+  renderSkills();
+  try {
+    const result = await BRIDGE.skills_check_updates();
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Update check failed.');
+    state.skillsInstalled = result.updates || state.skillsInstalled;
+    state.skillsTab = 'installed';
+    await loadSkillsState();
+  } catch (err) {
+    state.skillsError = 'Could not check for updates: ' + err.message;
+  } finally {
+    state.skillsLoading = false;
+    renderSkills();
+  }
+}
+
+async function updateAllSkills() {
+  state.skillsLoading = true;
+  state.skillsError = '';
+  renderSkills();
+  try {
+    const result = await BRIDGE.skills_update_all();
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Update all failed.');
+    await loadSkillsState();
+    showToast('Skill updates finished');
+  } catch (err) {
+    state.skillsError = 'Could not update skills: ' + err.message;
+  } finally {
+    state.skillsLoading = false;
+    renderSkills();
+  }
+}
+
+// ---------- subagents ----------
+
+function subagentStatusClass(status) {
+  const map = { completed: 'enabled', running: 'running', pending: 'pending', failed: 'failed', cancelled: 'disabled' };
+  return map[status] || 'disabled';
+}
+
+function subagentStatusLabel(status) {
+  return { completed: 'Completed', running: 'Running', pending: 'Pending', failed: 'Failed', cancelled: 'Cancelled' }[status] || status;
+}
+
+function renderSubagents() {
+  const tasksTab = state.subagentsTab === 'tasks';
+  $('subagentsTasksTab').classList.toggle('active', tasksTab);
+  $('subagentsModelsTab').classList.toggle('active', !tasksTab);
+  $('subagentsTasksTab').setAttribute('aria-selected', String(tasksTab));
+  $('subagentsModelsTab').setAttribute('aria-selected', String(!tasksTab));
+
+  const body = $('subagentsBody');
+  const status = $('subagentsStatus');
+  const statusParts = [];
+  if (state.subagentsUsage) {
+    statusParts.push(state.subagentsUsage.running + ' running · ' +
+      state.subagentsUsage.completed + ' completed · ' +
+      state.subagentsUsage.failed + ' failed');
+    statusParts.push(state.subagentsUsage.input_tokens + ' in · ' + state.subagentsUsage.output_tokens + ' out tokens');
+  }
+  status.classList.toggle('skills-status-error', Boolean(state.subagentsError));
+  if (state.subagentsError) statusParts.push(state.subagentsError);
+  status.textContent = statusParts.join(' · ');
+
+  body.innerHTML = '';
+  if (state.subagentsLoading) {
+    body.innerHTML = '<div class="skills-empty">Loading subagents…</div>';
+    return;
+  }
+  if (tasksTab) {
+    renderSubagentTasks(body);
+  } else {
+    renderSubagentModels(body);
+  }
+}
+
+function renderSubagentTasks(body) {
+  const items = state.subagents || [];
+  if (!items.length) {
+    body.innerHTML = '<div class="skills-empty">No subagent tasks yet. The agent delegates work with the <span class="mono">delegate_task</span> tool.</div>';
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'skills-list';
+  items.slice().reverse().forEach((sub) => {
+    const card = document.createElement('article');
+    card.className = 'skills-card';
+    const status = sub.status || 'pending';
+    const statusCls = subagentStatusClass(status);
+    const usage = sub.usage || {};
+    const expanded = state.subagentsExpanded.has(sub.subagent_id);
+    const reportHtml = sub.result
+      ? '<div class="skills-details-title">Report</div><pre class="skills-instructions">' + escapeHtml(sub.result) + '</pre>'
+      : '';
+    const expandedHtml = expanded
+      ? '<div class="skills-details">' +
+        '<div class="skills-details-title">Execution history</div>' +
+        '<dl class="skills-meta">' +
+        '<div><dt>Started</dt><dd>' + escapeHtml(formatDate(sub.started_at) || '—') + '</dd></div>' +
+        '<div><dt>Finished</dt><dd>' + escapeHtml(formatDate(sub.finished_at) || '—') + '</dd></div>' +
+        '<div><dt>Steps</dt><dd>' + escapeHtml(String(sub.step_count || 0)) + '</dd></div>' +
+        '<div><dt>Input tokens</dt><dd>' + escapeHtml(String(usage.prompt_tokens || 0)) + '</dd></div>' +
+        '<div><dt>Output tokens</dt><dd>' + escapeHtml(String(usage.completion_tokens || 0)) + '</dd></div>' +
+        (sub.context ? '<div><dt>Context</dt><dd>' + escapeHtml(sub.context.slice(0, 300)) + '</dd></div>' : '') +
+        '</dl>' +
+        (sub.findings && sub.findings.length ? '<div class="skills-details-title">Findings</div><ul class="skills-resources">' + sub.findings.map((f) => '<li class="mono">' + escapeHtml(f) + '</li>').join('') + '</ul>' : '') +
+        (sub.recommendations && sub.recommendations.length ? '<div class="skills-details-title">Recommendations</div><ul class="skills-resources">' + sub.recommendations.map((r) => '<li class="mono">' + escapeHtml(r) + '</li>').join('') + '</ul>' : '') +
+        (sub.limitations && sub.limitations.length ? '<div class="skills-details-title">Limitations</div><ul class="skills-resources">' + sub.limitations.map((l) => '<li class="mono">' + escapeHtml(l) + '</li>').join('') + '</ul>' : '') +
+        '</div>' + reportHtml
+      : reportHtml;
+    card.innerHTML =
+      '<div class="skills-card-top"><div><h2>' + escapeHtml(sub.subagent_id ? sub.subagent_id.slice(0, 12) : 'subagent') + '</h2>' +
+      '<p>' + escapeHtml(sub.task || 'No task') + '</p></div>' +
+      '<span class="skills-state-pill ' + statusCls + '">' + escapeHtml(subagentStatusLabel(status)) + '</span></div>' +
+      '<dl class="skills-meta">' +
+      '<div><dt>Model</dt><dd class="mono">' + escapeHtml(sub.actual_model || sub.requested_model || '—') + '</dd></div>' +
+      '<div><dt>Reasoning</dt><dd>' + escapeHtml(sub.actual_reasoning || sub.reasoning || '—') + '</dd></div>' +
+      '<div><dt>Steps</dt><dd>' + escapeHtml(String(sub.step_count || 0)) + '</dd></div>' +
+      '<div><dt>Tokens</dt><dd>' + escapeHtml(String((usage.prompt_tokens || 0) + (usage.completion_tokens || 0))) + '</dd></div>' +
+      '<div><dt>Tools</dt><dd>' + escapeHtml((sub.tools || []).join(', ') || 'read-only') + '</dd></div>' +
+      '</dl>' +
+      (sub.errors && sub.errors.length ? '<p class="skills-unavailable">' + escapeHtml(sub.errors.join('; ')) + '</p>' : '') +
+      expandedHtml +
+      '<div class="skills-card-actions">' +
+      (status === 'running' || status === 'pending'
+        ? '<button type="button" class="btn-ghost-sm" data-subagent-cancel="' + escapeHtml(sub.subagent_id) + '">Cancel</button>'
+        : '') +
+      '<button type="button" class="btn-ghost-sm" data-subagent-report="' + escapeHtml(sub.subagent_id) + '">' + (expanded ? 'Hide report' : 'View report') + '</button>' +
+      '</div>';
+    wrap.appendChild(card);
+  });
+  body.appendChild(wrap);
+}
+
+function renderSubagentModels(body) {
+  const config = state.subagentsConfig || {};
+  const models = state.subagentsModels || [];
+  const wrap = document.createElement('div');
+  wrap.className = 'skills-list';
+
+  const defaultsCard = document.createElement('article');
+  defaultsCard.className = 'skills-card';
+  defaultsCard.innerHTML =
+    '<div class="skills-card-top"><div><h2>Delegation defaults</h2><p>Model selection, reasoning, and delegation policy.</p></div></div>' +
+    '<dl class="skills-meta">' +
+    '<div><dt>Default model</dt><dd>' + escapeHtml(config.default_model || 'Main agent model (auto)') + '</dd></div>' +
+    '<div><dt>Default reasoning</dt><dd>' + escapeHtml(config.default_reasoning || 'medium') + '</dd></div>' +
+    '<div><dt>Fallback model</dt><dd>' + escapeHtml(config.fallback_model || 'None (first enabled)') + '</dd></div>' +
+    '<div><dt>Max concurrent</dt><dd>' + escapeHtml(String(config.max_concurrent || 3)) + '</dd></div>' +
+    '<div><dt>Max steps</dt><dd>' + escapeHtml(String(config.max_steps || 20)) + '</dd></div>' +
+    '<div><dt>Max duration</dt><dd>' + escapeHtml(String(config.max_duration || 600)) + 's</dd></div>' +
+    '<div><dt>Tool execution</dt><dd>' + (config.allow_tool_execution ? 'Allowed (write tools granted explicitly)' : 'Read-only only') + '</dd></div>' +
+    '<div><dt>Parallel</dt><dd>' + (config.allow_parallel ? 'Allowed' : 'Sequential') + '</dd></div>' +
+    '<div><dt>Recursive</dt><dd>' + (config.allow_recursive ? 'Allowed' : 'Disabled') + '</dd></div>' +
+    '</dl>' +
+    '<div class="skills-card-actions"><button type="button" class="btn-ghost-sm" data-subagent-edit-defaults>Edit defaults</button></div>';
+  wrap.appendChild(defaultsCard);
+
+  models.forEach((model) => {
+    const card = document.createElement('article');
+    card.className = 'skills-card';
+    const levels = Array.isArray(model.reasoning_levels) ? model.reasoning_levels : [];
+    card.innerHTML =
+      '<div class="skills-card-top"><div><h2>' + escapeHtml(model.display_name || model.model) + '</h2>' +
+      '<p>' + escapeHtml(model.provider || '') + (model.context_window ? ' · ' + model.context_window + ' ctx' : '') + '</p></div>' +
+      '<span class="skills-state-pill ' + (model.enabled !== false ? 'enabled' : 'disabled') + '">' + (model.enabled !== false ? 'Enabled' : 'Disabled') + '</span></div>' +
+      '<dl class="skills-meta">' +
+      '<div><dt>Model</dt><dd class="mono">' + escapeHtml(model.model) + '</dd></div>' +
+      '<div><dt>Reasoning</dt><dd>' + (model.reasoning_support ? (levels.join(', ') || 'levels') : 'Not supported') + '</dd></div>' +
+      '<div><dt>Max output</dt><dd>' + escapeHtml(model.max_output_tokens ? String(model.max_output_tokens) : 'default') + '</dd></div>' +
+      '</dl>' +
+      '<div class="skills-card-actions">' +
+      '<button type="button" class="btn-ghost-sm" data-subagent-test-model="' + escapeHtml(model.display_name) + '">Test</button>' +
+      '<button type="button" class="btn-ghost-sm" data-subagent-edit-model="' + escapeHtml(model.display_name) + '">Edit</button>' +
+      '<button type="button" class="btn-ghost-sm" data-subagent-toggle-model="' + escapeHtml(model.display_name) + '">' + (model.enabled !== false ? 'Disable' : 'Enable') + '</button>' +
+      '<button type="button" class="btn-ghost-sm danger" data-subagent-remove-model="' + escapeHtml(model.display_name) + '">Remove</button>' +
+      '</div>';
+    wrap.appendChild(card);
+  });
+
+  const addCard = document.createElement('article');
+  addCard.className = 'skills-card';
+  addCard.innerHTML =
+    '<div class="skills-card-top"><div><h2>Add a model</h2><p>Configure a provider and model for subagents.</p></div></div>' +
+    '<div class="skills-card-actions"><button type="button" class="modal-submit" data-subagent-add-model>Add model</button></div>';
+  wrap.appendChild(addCard);
+
+  body.appendChild(wrap);
+}
+
+async function loadSubagentsState() {
+  if (!BRIDGE) return;
+  state.subagentsLoading = true;
+  state.subagentsError = '';
+  renderSubagents();
+  try {
+    const [listResult, configResult] = await Promise.all([
+      BRIDGE.subagents_list(),
+      BRIDGE.subagents_config(),
+    ]);
+    if (!listResult || !listResult.ok) throw new Error(listResult && listResult.error ? listResult.error : 'Could not load subagents.');
+    state.subagents = (listResult.subagents || []);
+    state.subagentsUsage = listResult.usage || null;
+    if (configResult && configResult.ok) {
+      state.subagentsConfig = configResult.config || {};
+      state.subagentsModels = configResult.models || [];
+    }
+  } catch (err) {
+    state.subagentsError = 'Could not load subagents: ' + err.message;
+  } finally {
+    state.subagentsLoading = false;
+    renderSubagents();
+  }
+}
+
+async function cancelSubagent(id) {
+  if (!BRIDGE) return;
+  try {
+    const result = await BRIDGE.subagents_cancel(id);
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Cancel failed.');
+    showToast('Subagent cancelled');
+  } catch (err) {
+    state.subagentsError = 'Could not cancel subagent: ' + err.message;
+  }
+  await loadSubagentsState();
+}
+
+function showModelForm(existing) {
+  const model = existing || { display_name: '', provider: 'cal-ai', model: '', base_url: '', context_window: null, max_output_tokens: null, reasoning_support: false, reasoning_levels: ['low', 'medium', 'high', 'extra_high'], enabled: true };
+  const provider = window.prompt('Provider (cal-ai, openai, anthropic, local/ollama, custom):', model.provider || 'cal-ai');
+  if (provider === null) return;
+  const display = window.prompt('Display name:', model.display_name || '');
+  if (display === null) return;
+  const mid = window.prompt('Model identifier:', model.model || '');
+  if (mid === null) return;
+  const base = window.prompt('API base URL (blank = main agent endpoint):', model.base_url || '');
+  if (base === null) return;
+  const ctx = window.prompt('Context window (optional):', model.context_window ? String(model.context_window) : '');
+  if (ctx === null) return;
+  const maxOut = window.prompt('Max output tokens (optional):', model.max_output_tokens ? String(model.max_output_tokens) : '');
+  if (maxOut === null) return;
+  const reasoning = window.confirm('Supports reasoning effort?') ? true : false;
+  const entry = {
+    display_name: display.trim() || mid.trim(),
+    provider: provider.trim(),
+    model: mid.trim(),
+    base_url: (base || '').trim(),
+    context_window: ctx ? parseInt(ctx, 10) || null : null,
+    max_output_tokens: maxOut ? parseInt(maxOut, 10) || null : null,
+    reasoning_support: reasoning,
+    reasoning_levels: reasoning ? ['low', 'medium', 'high', 'extra_high'] : [],
+    enabled: model.enabled !== false,
+  };
+  if (!entry.model || !entry.display_name) { state.subagentsError = 'Model and display name are required.'; renderSubagents(); return; }
+  saveSubagentModel(entry);
+}
+
+async function saveSubagentModel(entry) {
+  if (!BRIDGE) return;
+  try {
+    const result = await BRIDGE.subagents_add_model(entry);
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Could not save model.');
+    showToast('Model saved');
+  } catch (err) {
+    state.subagentsError = 'Could not save model: ' + err.message;
+  }
+  await loadSubagentsState();
+}
+
+async function toggleSubagentModel(displayName) {
+  if (!BRIDGE) return;
+  const model = state.subagentsConfig.models.find((m) => m.display_name === displayName);
+  try {
+    const result = await BRIDGE.subagents_update_model(displayName, { enabled: !(model && model.enabled !== false) });
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Could not toggle model.');
+  } catch (err) {
+    state.subagentsError = 'Could not toggle model: ' + err.message;
+  }
+  await loadSubagentsState();
+}
+
+async function testSubagentModel(displayName) {
+  if (!BRIDGE) return;
+  const model = (state.subagentsConfig.models || []).find((m) => m.display_name === displayName);
+  if (!model) { state.subagentsError = 'Unknown model: ' + displayName; renderSubagents(); return; }
+  showToast('Testing ' + displayName + '…');
+  try {
+    const result = await BRIDGE.subagents_test_model(model);
+    if (result && result.ok) {
+      showToast(displayName + ': connected (' + ((result.models || []).length) + ' models)');
+    } else {
+      state.subagentsError = 'Connection test failed for ' + displayName + ': ' + (result && result.error ? result.error : 'unknown');
+      renderSubagents();
+    }
+  } catch (err) {
+    state.subagentsError = 'Connection test failed: ' + err.message;
+    renderSubagents();
+  }
+}
+
+async function removeSubagentModel(displayName) {
+  if (!BRIDGE) return;
+  if (!window.confirm('Remove model "' + displayName + '"?')) return;
+  try {
+    const result = await BRIDGE.subagents_remove_model(displayName);
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Could not remove model.');
+  } catch (err) {
+    state.subagentsError = 'Could not remove model: ' + err.message;
+  }
+  await loadSubagentsState();
+}
+
+function editSubagentDefaults() {
+  const config = state.subagentsConfig || {};
+  const reasoning = window.prompt('Default reasoning effort (low|medium|high|extra_high):', config.default_reasoning || 'medium');
+  if (reasoning === null) return;
+  const concurrent = window.prompt('Max concurrent subagents:', String(config.max_concurrent || 3));
+  if (concurrent === null) return;
+  const steps = window.prompt('Max execution steps:', String(config.max_steps || 20));
+  if (steps === null) return;
+  const duration = window.prompt('Max execution duration (seconds):', String(config.max_duration || 600));
+  if (duration === null) return;
+  const toolExec = window.confirm('Allow subagent tool execution (write tools)?') ? true : false;
+  saveSubagentDefaults({
+    default_reasoning: reasoning.trim(),
+    max_concurrent: parseInt(concurrent, 10) || 3,
+    max_steps: parseInt(steps, 10) || 20,
+    max_duration: parseInt(duration, 10) || 600,
+    allow_tool_execution: toolExec,
+  });
+}
+
+async function saveSubagentDefaults(patch) {
+  if (!BRIDGE) return;
+  try {
+    const result = await BRIDGE.subagents_update_config(patch);
+    if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Could not save defaults.');
+    showToast('Defaults saved');
+  } catch (err) {
+    state.subagentsError = 'Could not save defaults: ' + err.message;
+  }
+  await loadSubagentsState();
 }
 
 // ---------- attachments ----------
@@ -1517,6 +2201,18 @@ window.__calOnEvent = function (event) {
     showToast('Rate limited by the API, retrying in ' + (event.retry_after || 1) + 's…');
     return;
   }
+  if (type === 'subagent_event') {
+    // Lightweight: refresh the Subagents page if it is open, but debounce.
+    if (state.appView === 'subagents') {
+      clearTimeout(window.__subagentRefreshTimer);
+      window.__subagentRefreshTimer = setTimeout(() => loadSubagentsState(), 600);
+    }
+    return;
+  }
+  if (type === 'subagent_done') {
+    if (state.appView === 'subagents') loadSubagentsState();
+    return;
+  }
   if (type === 'max_steps') {
     finalizeStreaming();
     setGenerating(false);
@@ -1613,6 +2309,7 @@ async function loadState() {
   state.mode = data.mode === 'Act' ? 'Build' : 'Plan';
   state.perms = data.approval || 'Smart';
   state.persistent = !!data.persistent;
+  state.autoUpdateSkills = data.auto_update_skills !== false;
   state.onboardingDone = !!data.onboarding_done;
   state.model = data.model || '';
   state.models = data.models || [];
@@ -1629,6 +2326,7 @@ async function loadState() {
   updateProjectUI();
   renderAll();
   renderAttachments();
+  $('settingsAutoSkillsSwitch').classList.toggle('on', state.autoUpdateSkills);
 
   if (state.projectPath) {
     try {
@@ -1650,6 +2348,7 @@ async function loadState() {
 
 async function openSession(sid) {
   if (!sid) return;
+  setAppView('chat');
   if (state.isGenerating) {
     try { await BRIDGE.stop(); } catch (err) { /* ignore */ }
     finalizeStreaming();
@@ -1661,6 +2360,7 @@ async function openSession(sid) {
     state.streamingMsg = null;
     state.pendingApproval = false;
     state.openTools = new Set();
+    state.openToolGroups = new Set();
     if (data.session) {
       if (data.session.mode === 'Act' || data.session.mode === 'Plan') {
         state.mode = data.session.mode === 'Act' ? 'Build' : 'Plan';
@@ -1701,6 +2401,7 @@ async function chooseFolder() {
 }
 
 async function newSession() {
+  setAppView('chat');
   if (state.isGenerating) {
     try { await BRIDGE.stop(); } catch (err) { /* ignore */ }
     finalizeStreaming();
@@ -1711,6 +2412,7 @@ async function newSession() {
   state.messages = [];
   state.streamingMsg = null;
   state.openTools = new Set();
+  state.openToolGroups = new Set();
   state.sessionTokens = 0;
   state.cost = 0;
   promptInput.focus();
@@ -1778,6 +2480,16 @@ function setPersistent(value) {
   renderInspector();
   if (BRIDGE) BRIDGE.save_settings({ persistent: state.persistent }).catch(() => {});
   showToast(state.persistent ? 'Persistent mode ON — keeps running nonstop' : 'Persistent mode OFF');
+}
+
+function setAutoUpdateSkills(value) {
+  state.autoUpdateSkills = !!value;
+  $('settingsAutoSkillsSwitch').classList.toggle('on', state.autoUpdateSkills);
+  if (BRIDGE) {
+    BRIDGE.save_settings({ auto_update_skills: state.autoUpdateSkills }).then((result) => {
+      if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Settings update failed.');
+    }).catch((err) => showToast('Could not save skill update setting: ' + err.message));
+  }
 }
 
 function openInspector(tab) {
@@ -1875,6 +2587,69 @@ function bindEvents() {
 
   $('persistBtn').addEventListener('click', () => setPersistent(!state.persistent));
   $('settingsPersistSwitch').addEventListener('click', () => setPersistent(!state.persistent));
+  $('settingsAutoSkillsSwitch').addEventListener('click', () => setAutoUpdateSkills(!state.autoUpdateSkills));
+
+  $('skillsNavBtn').addEventListener('click', () => setAppView('skills'));
+  $$('[data-skills-tab]').forEach((tab) => tab.addEventListener('click', () => {
+    state.skillsTab = tab.dataset.skillsTab;
+    state.skillsError = '';
+    renderSkills();
+    if (state.skillsTab === 'installed' && !state.skillsInstalled.length) loadSkillsState();
+  }));
+  $('skillsDiscoverBtn').addEventListener('click', () => discoverSkills());
+  $$('[data-skills-repo]').forEach((button) => button.addEventListener('click', () => discoverSkills(button.dataset.skillsRepo)));
+  $('skillsSearchInput').addEventListener('input', renderSkills);
+  $('skillsCategorySelect').addEventListener('change', renderSkills);
+  $('skillsList').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-skill-action]');
+    if (button) runSkillAction(button.dataset.skillAction, button);
+  });
+  $('skillsCheckUpdatesBtn').addEventListener('click', checkSkillUpdates);
+  $('skillsUpdateAllBtn').addEventListener('click', updateAllSkills);
+
+  // Subagents navigation and controls
+  $('subagentsNavBtn').addEventListener('click', () => setAppView('subagents'));
+  $$('[data-subagents-tab]').forEach((tab) => tab.addEventListener('click', () => {
+    state.subagentsTab = tab.dataset.subagentsTab;
+    state.subagentsError = '';
+    renderSubagents();
+    loadSubagentsState();
+  }));
+  $('subagentsRefreshBtn').addEventListener('click', loadSubagentsState);
+  $('subagentsBody').addEventListener('click', (event) => {
+    const cancel = event.target.closest('[data-subagent-cancel]');
+    if (cancel) { cancelSubagent(cancel.dataset.subagentCancel); return; }
+    const editModel = event.target.closest('[data-subagent-edit-model]');
+    if (editModel) {
+      const name = editModel.dataset.subagentEditModel;
+      const existing = (state.subagentsConfig.models || []).find((m) => m.display_name === name);
+      showModelForm(existing);
+      return;
+    }
+    const addModel = event.target.closest('[data-subagent-add-model]');
+    if (addModel) { showModelForm(null); return; }
+    const testModel = event.target.closest('[data-subagent-test-model]');
+    if (testModel) { testSubagentModel(testModel.dataset.subagentTestModel); return; }
+    const toggleModel = event.target.closest('[data-subagent-toggle-model]');
+    if (toggleModel) { toggleSubagentModel(toggleModel.dataset.subagentToggleModel); return; }
+    const removeModel = event.target.closest('[data-subagent-remove-model]');
+    if (removeModel) { removeSubagentModel(removeModel.dataset.subagentRemoveModel); return; }
+    const editDefaults = event.target.closest('[data-subagent-edit-defaults]');
+    if (editDefaults) { editSubagentDefaults(); return; }
+    const report = event.target.closest('[data-subagent-report]');
+    if (report) {
+      const id = report.dataset.subagentReport;
+      if (state.subagentsExpanded.has(id)) state.subagentsExpanded.delete(id);
+      else state.subagentsExpanded.add(id);
+      renderSubagents();
+    }
+  });
+  $('openSubagentsSettingsBtn').addEventListener('click', () => {
+    $('settingsModal').classList.remove('open');
+    state.subagentsTab = 'models';
+    setAppView('subagents');
+    loadSubagentsState();
+  });
 
   $('settingsBtn').addEventListener('click', () => {
     renderStatus();

@@ -31,6 +31,17 @@
         </button>
       </div>
 
+      <div class="sidebar-section">
+        <button type="button" class="sidebar-action skills-nav-btn" id="skillsNavBtn" aria-current="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 7v5c0 5 3.2 8 7.5 9 4.3-1 7.5-4 7.5-9V7L12 3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          Skills
+        </button>
+        <button type="button" class="sidebar-action skills-nav-btn" id="subagentsNavBtn" aria-current="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-2"/><path d="M12 12.5v3"/></svg>
+          Subagents
+        </button>
+      </div>
+
       <div class="sidebar-section sessions-section">
         <div class="section-label">Sessions</div>
         <div class="session-list" id="sessionList"></div>
@@ -115,7 +126,61 @@
         <div class="messages" id="messages"></div>
       </section>
 
-      <div class="composer-wrap">
+      <section class="skills-view" id="skillsView" hidden aria-labelledby="skillsTitle">
+        <header class="skills-page-header">
+          <div>
+            <h1 id="skillsTitle">Skills</h1>
+            <p>Discover and manage reusable agent instructions. Installed skills are read only when relevant.</p>
+          </div>
+          <div class="skills-header-actions">
+            <button type="button" class="btn-ghost-sm" id="skillsCheckUpdatesBtn">Check for updates</button>
+            <button type="button" class="btn-ghost-sm" id="skillsUpdateAllBtn">Update all</button>
+          </div>
+        </header>
+        <div class="skills-tabs" role="tablist" aria-label="Skill collection">
+          <button type="button" class="skills-tab active" id="skillsDiscoverTab" role="tab" aria-selected="true" data-skills-tab="discover">Discover</button>
+          <button type="button" class="skills-tab" id="skillsInstalledTab" role="tab" aria-selected="false" data-skills-tab="installed">Installed</button>
+        </div>
+        <div class="skills-repo-controls" id="skillsRepoControls">
+          <label for="skillsRepoInput">GitHub repository or SKILL.md URL</label>
+          <div class="skills-repo-row">
+            <input id="skillsRepoInput" type="url" autocomplete="url" value="https://github.com/mattpocock/skills" placeholder="https://github.com/owner/repository" />
+            <button type="button" class="modal-submit" id="skillsDiscoverBtn">Explore</button>
+          </div>
+          <div class="skills-source-picks" aria-label="Suggested repositories">
+            <button type="button" class="btn-ghost-sm" data-skills-repo="https://github.com/mattpocock/skills">Matt Pocock</button>
+            <button type="button" class="btn-ghost-sm" data-skills-repo="https://github.com/anthropics/skills">Anthropic</button>
+          </div>
+        </div>
+        <div class="skills-filter-row">
+          <input id="skillsSearchInput" type="search" placeholder="Search skills" aria-label="Search skills" />
+          <select id="skillsCategorySelect" aria-label="Filter by category">
+            <option value="">All categories</option>
+          </select>
+        </div>
+        <div class="skills-status" id="skillsStatus" role="status" aria-live="polite"></div>
+        <div class="skills-list" id="skillsList"></div>
+      </section>
+
+      <section class="subagents-view" id="subagentsView" hidden aria-labelledby="subagentsTitle">
+        <header class="skills-page-header">
+          <div>
+            <h1 id="subagentsTitle">Subagents</h1>
+            <p>Monitor delegated subagent tasks and configure the model pool.</p>
+          </div>
+          <div class="skills-header-actions">
+            <button type="button" class="btn-ghost-sm" id="subagentsRefreshBtn">Refresh</button>
+          </div>
+        </header>
+        <div class="subagents-tabs" role="tablist" aria-label="Subagent view">
+          <button type="button" class="skills-tab active" id="subagentsTasksTab" role="tab" aria-selected="true" data-subagents-tab="tasks">Tasks</button>
+          <button type="button" class="skills-tab" id="subagentsModelsTab" role="tab" aria-selected="false" data-subagents-tab="models">Model pool</button>
+        </div>
+        <div class="subagents-status" id="subagentsStatus" role="status" aria-live="polite"></div>
+        <div class="subagents-body" id="subagentsBody"></div>
+      </section>
+
+      <div class="composer-wrap" id="composerWrap">
         <div class="starter-chips" id="starterChips">
           <button type="button" class="chip" data-prompt="Explain how this project is organized in plain English.">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
@@ -198,7 +263,7 @@
         <div class="composer-hint">Enter sends · Shift+Enter new line · / commands · Esc stops</div>
       </div>
 
-      <footer class="statusbar">
+      <footer class="statusbar" id="statusbar">
         <div class="status-group">
           <span class="status-item">model: <span class="status-val" id="statusModel">—</span></span>
           <span class="status-item">mode: <span class="status-val" id="statusMode">Plan</span></span>
@@ -322,10 +387,19 @@
           <button type="button" class="seg-btn" data-settings-approval="Smart" title="Pause only for risky commands and credential reads">Smart</button>
           <button type="button" class="seg-btn" data-settings-approval="Auto" title="Run all tools without asking">Auto</button>
         </div>
+
       </div>
       <div class="setting-row">
         <span style="color:var(--text-secondary)">Persistent mode (∞ nonstop)</span>
         <button type="button" class="toggle-switch" id="settingsPersistSwitch" aria-label="Toggle persistent mode"></button>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Automatically update installed skills</span>
+        <button type="button" class="toggle-switch" id="settingsAutoSkillsSwitch" aria-label="Toggle automatic skill updates"></button>
+      </div>
+      <div class="setting-row">
+        <span style="color:var(--text-secondary)">Subagent models &amp; delegation</span>
+        <button type="button" class="btn-ghost-sm" id="openSubagentsSettingsBtn">Configure…</button>
       </div>
       <div class="setting-row">
         <span style="color:var(--text-secondary)">Pro mode &amp; tools panel</span>
@@ -347,14 +421,17 @@
         <span style="color:var(--text-secondary)">Art blur</span>
         <input type="range" id="bgArtBlurRange" min="0" max="24" value="0" style="width:120px;accent-color:var(--accent);cursor:pointer;" aria-label="Background art blur" />
       </div>
+      
       <div class="setting-row">
         <span style="color:var(--text-secondary)">Privacy glass blur</span>
         <input type="range" id="glassBlurRange" min="8" max="44" value="28" style="width:120px;accent-color:var(--accent);cursor:pointer;" aria-label="Privacy glass blur" />
       </div>
+
       <div class="setting-row">
         <span style="color:var(--text-secondary)">Privacy tint</span>
         <input type="range" id="glassTintRange" min="25" max="80" value="52" style="width:120px;accent-color:var(--accent);cursor:pointer;" aria-label="Privacy glass tint" />
       </div>
+
       <div class="setting-row">
         <span style="color:var(--text-secondary)">Theme</span>
         <select id="themeSelect" class="model-select theme-select" aria-label="Theme">
@@ -386,7 +463,11 @@
   <div class="toast" id="toast"></div>
 
   <script src="vendor/dompurify.min.js"></script>
+
   <script src="vendor/marked.min.js"></script>
+
   <script src="js/app.js"></script>
+
+
 </body>
 </html>
