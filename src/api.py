@@ -74,6 +74,22 @@ def reasoning_parameter_for(base_url: str, level: str) -> dict | None:
     return {"reasoning_effort": level}
 
 
+def _response_detail(resp: httpx.Response, limit: int = 200) -> str:
+    """Read a short piece of an error response body.
+
+    A streamed response has no body until read(); reading it here keeps a real
+    HTTP error visible instead of a ResponseNotRead error.
+    """
+    try:
+        resp.read()
+    except Exception:
+        return ""
+    try:
+        return " ".join(resp.text.split())[:limit]
+    except Exception:
+        return ""
+
+
 class ApiError(Exception):
     def __init__(self, status: int | None, message: str):
         super().__init__(message)
@@ -211,17 +227,17 @@ class ApiClient:
                                 429,
                                 "Rate limited by the API. Please wait and try again.",
                             )
-                        resp.raise_for_status()
+                        if resp.status_code >= 400:
+                            detail = _response_detail(resp)
+                            message = f"API error {resp.status_code}"
+                            if detail:
+                                message += f": {detail}"
+                            raise ApiError(resp.status_code, message)
                         return self._consume_stream(resp, on_event, should_cancel)
                     finally:
                         self._current_response = None
             except ApiError:
                 raise
-            except httpx.HTTPStatusError as exc:
-                raise ApiError(
-                    exc.response.status_code,
-                    f"API error {exc.response.status_code}: {exc.response.text[:200]}",
-                ) from exc
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.NetworkError) as exc:
                 if should_cancel and should_cancel():
                     raise ApiError(None, "Request cancelled.") from exc
