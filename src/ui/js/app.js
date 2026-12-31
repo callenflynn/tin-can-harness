@@ -1,4 +1,3 @@
-/* Cal AI — desktop UI logic. All data comes from the Python backend through pywebview. */
 'use strict';
 
 let BRIDGE = null;
