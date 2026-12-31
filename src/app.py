@@ -15,6 +15,7 @@ import webview
 
 from agent import Agent
 from api import ApiClient, DEFAULT_BASE_URL
+from skills import SkillError, SkillManager
 from store import KEYRING_KEY, KEYRING_SERVICE, Store, data_dir
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
@@ -87,7 +88,9 @@ class Bridge:
     def __init__(self, window, store=None, api=None, window_actions=None):
         self.window = window
         self.store = store or Store(data_dir())
+        self.skill_manager = SkillManager(data_dir())
         self.api = api or ApiClient()
+        self.subagent_manager = None
         self.window_actions = window_actions
         self.settings = dict(self.store._settings)
         self.api_key = None
@@ -106,6 +109,13 @@ class Bridge:
         self.persistent = bool(self.settings.get("persistent"))
         self.theme = self.settings.get("theme") or "ember"
         self.base_url = self.settings.get("base_url") or DEFAULT_BASE_URL
+        self.auto_update_skills = self.settings.get(
+            "auto_update_skills", self.skill_manager.status()["auto_update_skills"]
+        ) is not False
+        self.skill_manager.set_auto_update(self.auto_update_skills)
+        self.ponytail_mode = self.settings.get("ponytail_mode") or ""
+        if self.ponytail_mode not in ("", "lite", "full", "ultra", "off"):
+            self.ponytail_mode = ""
         self.api.base_url = self.base_url
 
         self.agent_thread = None
@@ -116,6 +126,12 @@ class Bridge:
 
         self._probe_keyring()
         self._restore_connection()
+        self.skill_sync_thread = threading.Thread(
+            target=self.skill_manager.sync_defaults,
+            kwargs={"check_updates": self.auto_update_skills},
+            daemon=True,
+        )
+        self.skill_sync_thread.start()
 
     # ---------- keyring ----------
 
@@ -189,6 +205,8 @@ class Bridge:
             "sessions": self.store.list_sessions(),
             "models": models,
             "current_session": self.current_session_id,
+            "auto_update_skills": self.auto_update_skills,
+            "ponytail_mode": self.ponytail_mode,
         }
 
     def connect_provider(self, provider, base_url, key="", model=None):
@@ -273,7 +291,8 @@ class Bridge:
         return folders[0]
 
     def save_settings(self, settings):
-        for key in ("theme", "mode", "model", "approval", "persistent"):
+        for key in ("theme", "mode", "model", "approval", "persistent", "auto_update_skills",
+                     "ponytail_mode"):
             if key in settings and settings[key] is not None:
                 self.settings[key] = settings[key]
                 self.store.set(key, settings[key])
@@ -291,7 +310,13 @@ class Bridge:
         if approval in ("Manual", "Smart", "Auto"):
             self.approval = approval
         self.persistent = bool(self.settings.get("persistent"))
+        self.auto_update_skills = self.settings.get("auto_update_skills", True) is not False
+        ponytail_mode = self.settings.get("ponytail_mode")
+        if ponytail_mode in ("", "lite", "full", "ultra", "off"):
+            self.ponytail_mode = ponytail_mode or ""
         self.store.set("mode", self.mode)
+        if "auto_update_skills" in settings:
+            self.skill_manager.set_auto_update(self.auto_update_skills)
         return {"ok": True}
 
     def get_git_branch(self, path=None):
@@ -434,6 +459,7 @@ class Bridge:
 
         self.api.api_key = self.api_key
         self.api.base_url = self.base_url
+        subagent_manager = self._ensure_subagent_manager()
         self.agent = Agent(
             api=self.api,
             project_folder=self.project_folder,
@@ -444,10 +470,28 @@ class Bridge:
             emit=lambda event: self._emit_event(event),
             approval=self.approval,
             persistent=self.persistent,
+            skill_manager=self.skill_manager,
+            subagent_manager=subagent_manager,
+            ponytail_mode=self.ponytail_mode,
         )
         self.agent_thread = threading.Thread(target=self.agent.run, args=(text,), daemon=True)
         self.agent_thread.start()
         return {"ok": True, "session": sid}
+
+    def _ensure_subagent_manager(self):
+        if self.subagent_manager is None:
+            from subagents import SubagentManager
+            self.subagent_manager = SubagentManager(
+                self.store,
+                self.api,
+                project_folder=self.project_folder,
+                emit=lambda event: self._emit_event(event),
+            )
+            self.subagent_manager.recover_after_restart()
+        else:
+            self.subagent_manager.project_folder = self.project_folder
+            self.subagent_manager.main_api = self.api
+        return self.subagent_manager
 
     def approve(self, call_id, allowed):
         accepted = False
@@ -491,6 +535,138 @@ class Bridge:
                 self.settings["model"] = self.model
                 self.store.set("model", self.model)
             return {"ok": True, "models": models, "model": self.model}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ---------- skills ----------
+
+    def skills_state(self):
+        return {
+            "installed": self.skill_manager.list_installed(),
+            "status": self.skill_manager.status(),
+        }
+
+    def skills_discover(self, repository):
+        try:
+            return {"ok": True, "skills": self.skill_manager.discover_repository(repository)}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def skills_install(self, repository, path, name=None):
+        try:
+            return {"ok": True, "skill": self.skill_manager.install_skill(repository, path, name)}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def skills_enable(self, name, enabled):
+        try:
+            return {"ok": True, "skill": self.skill_manager.set_enabled(name, bool(enabled))}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def skills_uninstall(self, name):
+        try:
+            return {"ok": True, "skill": self.skill_manager.uninstall(name)}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def skills_check_updates(self):
+        try:
+            updates = self.skill_manager.check_updates()
+            error = self.skill_manager.status().get("updater_error")
+            return {"ok": not bool(error), "updates": updates, "error": error}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def skills_update(self, name):
+        try:
+            return {"ok": True, "skill": self.skill_manager.update_skill(name)}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def skills_update_all(self):
+        try:
+            results = self.skill_manager.update_all()
+            error = self.skill_manager.status().get("updater_error")
+            return {"ok": not bool(error), "results": results, "error": error}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def skills_view(self, name):
+        try:
+            return {"ok": True, "skill": self.skill_manager.view_skill(name, allow_unavailable=True)}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def skills_resources(self, name):
+        try:
+            return {"ok": True, "resources": self.skill_manager.list_resources(name, allow_unavailable=True)}
+        except SkillError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ---------- subagents ----------
+
+    def subagents_config(self):
+        manager = self._ensure_subagent_manager()
+        return {
+            "config": manager.get_config(),
+            "models": manager.available_models(self.model, self.provider),
+        }
+
+    def subagents_update_config(self, patch):
+        manager = self._ensure_subagent_manager()
+        try:
+            return {"ok": True, "config": manager.update_config(patch)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def subagents_add_model(self, entry):
+        manager = self._ensure_subagent_manager()
+        try:
+            return {"ok": True, "model": manager.add_model(entry)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def subagents_update_model(self, display_name, patch):
+        manager = self._ensure_subagent_manager()
+        try:
+            return {"ok": True, "model": manager.update_model(display_name, patch)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def subagents_remove_model(self, display_name):
+        manager = self._ensure_subagent_manager()
+        try:
+            return {"ok": True, "result": manager.remove_model(display_name)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def subagents_test_model(self, entry):
+        manager = self._ensure_subagent_manager()
+        try:
+            model_config, _ = manager.select_model(
+                entry.get("model") if isinstance(entry, dict) else None,
+                self.model, self.base_url, self.api_key,
+            )
+            base_url = (entry or {}).get("base_url") or model_config.get("base_url") or self.base_url
+            api_key = manager.resolve_api_key(model_config)
+            test_api = ApiClient(base_url=base_url, api_key=api_key)
+            try:
+                models = test_api.fetch_models()
+                return {"ok": True, "models": models}
+            finally:
+                test_api.close()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def subagents_list(self):
+        manager = self._ensure_subagent_manager()
+        return {"ok": True, "subagents": manager.list_subagents(), "usage": manager.usage_summary()}
+
+    def subagents_cancel(self, subagent_id):
+        manager = self._ensure_subagent_manager()
+        try:
+            return {"ok": True, "result": manager.cancel(subagent_id)}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

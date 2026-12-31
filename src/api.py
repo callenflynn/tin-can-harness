@@ -17,6 +17,40 @@ MAX_429_RETRIES = 2
 # Phase budgets: connects and writes are fast; a streamed answer can run long.
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
 
+REASONING_LEVELS = ("low", "medium", "high", "extra_high")
+
+# Provider-specific reasoning parameter mapping. Only include keys the provider
+# actually accepts. If a provider is not listed here, reasoning is sent as the
+# standard ``reasoning_effort`` field (OpenAI-compatible), which is the common case.
+# Providers that do not support configurable reasoning should be listed with
+# ``supports: False`` so no unsupported parameter is sent.
+REASONING_PARAM_BY_HOST = {
+    "api.anthropic.com": {"supports": False},
+    "api.openai.com": {"supports": True},
+    "openrouter.ai": {"supports": True},
+    "api.moonshot.ai": {"supports": False},
+    "api.z.ai": {"supports": True},
+    "localhost": {"supports": False},
+}
+
+
+def reasoning_parameter_for(base_url: str, level: str) -> dict | None:
+    """Return provider-specific request fields for a logical reasoning level.
+
+    Returns ``None`` when the provider does not support configurable reasoning or
+    when the level is unknown, so callers can avoid sending unsupported parameters.
+    """
+    if level not in REASONING_LEVELS:
+        return None
+    host = (base_url or "").lower()
+    for key, config in REASONING_PARAM_BY_HOST.items():
+        if key in host:
+            if not config.get("supports", True):
+                return None
+            return {"reasoning_effort": level}
+    # Default: OpenAI-compatible reasoning_effort field.
+    return {"reasoning_effort": level}
+
 
 class ApiError(Exception):
     def __init__(self, status: int | None, message: str):
@@ -104,8 +138,18 @@ class ApiClient:
         model: str,
         on_event: Callable[[dict], None],
         should_cancel: Callable[[], bool] | None = None,
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+        extra: dict | None = None,
     ) -> tuple[str | None, dict | None]:
-        """Stream chat/completions. Returns (content, usage). Raises ApiError on failure."""
+        """Stream chat/completions. Returns (content, usage). Raises ApiError on failure.
+
+        ``reasoning_effort``, ``max_tokens``, and ``extra`` are optional and only
+        included in the request payload when provided, so existing callers that do
+        not use them are unaffected. Providers that do not support reasoning simply
+        ignore the extra field; the caller is responsible for not claiming it was
+        applied when the provider rejects it.
+        """
         payload = {
             "model": model,
             "stream": True,
@@ -113,6 +157,12 @@ class ApiClient:
             "tools": tools,
             "tool_choice": "auto" if tools else "none",
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
+        if reasoning_effort:
+            payload["reasoning_effort"] = reasoning_effort
+        if extra:
+            payload.update(extra)
 
         last_error: Exception | None = None
         for attempt in range(MAX_429_RETRIES + 1):

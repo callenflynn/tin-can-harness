@@ -11,14 +11,14 @@ See `docs/` for architecture, safety, and development notes.
 - [pywebview](https://pywebview.flowrl.com/) with the Qt backend for the window
 - Plain HTML/CSS/JS UI (no build step) in `ui/`
 - [httpx](https://www.python-httpx.org/) for the API, `sqlite3` for sessions,
-  `keyring` for the API key, `pytest` for tests
+  `keyring` for the API key, PyYAML for Agent Skills frontmatter, `pytest` for tests
 
 ## Install
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
-.venv/bin/pip install httpx keyring pytest "pywebview[qt]"
+.venv/bin/pip install httpx keyring PyYAML pytest "pywebview[qt]"
 ```
 
 On Linux you need Qt libraries for the webview backend (e.g. `libqt6widgets6`
@@ -67,6 +67,48 @@ reopened, renamed and deleted. Token usage is shown as returned by the API, or
 "unknown" when absent. When context gets too large, old tool output is dropped
 first and a notice is posted in the transcript.
 
+## Skills
+
+The Skills page discovers skills in GitHub repositories and installs validated
+`SKILL.md` folders into the user data directory. Built-in skills are synced in
+the background on startup; the last successful local copy remains usable
+offline. Automatic updates can be disabled in Settings.
+
+The marketplace has Discover (browse repositories, search, filter by category,
+install) and Installed (enable/disable, update, uninstall, view instructions,
+details) tabs. Skill-to-skill dependencies (for example `grill-me` requires
+`grilling`) are resolved, missing and circular dependencies are reported, and
+the UI offers to install missing dependencies.
+
+Only the compact name/description index is added to the agent context. The
+agent loads a relevant skill's `SKILL.md` and referenced support files only
+when needed. Skills are untrusted reference material, separate from executable
+tools; downloaded scripts are never run automatically, and their metadata
+cannot grant tool permissions.
+
+The built-in starter skills installed from the official sources are
+`grill-me`, `grilling`, `tdd`, `improve-codebase-architecture`,
+`codebase-design` (Matt Pocock) and `frontend-design` (Anthropic).
+`writing-great-skills` is reported as unavailable because it does not exist
+upstream; it is not silently replaced with an invented copy.
+
+## Subagents
+
+The main agent can delegate independent, parallelizable work to subagents with
+the `delegate_task` tool. Each subagent runs on its own model and reasoning
+configuration with an independent execution context and an explicitly granted
+tool set, and returns a structured report. Monitoring is available through
+`list_subagents`, `get_subagent_result`, `wait_for_subagent`, and
+`cancel_subagent`.
+
+The Subagents page in the sidebar lists active and finished subagents and the
+model pool; subagent models and delegation defaults are configured in the model
+pool and persist across restarts. Subagents reuse the existing agent loop and
+tool registry; they never share the main conversation, never run destructive or
+system-changing commands, and never read credentials. Reasoning effort is mapped
+to each provider's supported parameters and is only sent when the provider
+supports it. Usage is tracked per subagent and separately from the main agent.
+
 ## Safety
 
 - Paths are resolved with `realpath`; anything outside the project folder
@@ -75,6 +117,9 @@ first and a notice is posted in the transcript.
 - Model output and file contents are untrusted: a locally bundled Markdown
   renderer (marked) and DOMPurify sanitize all rendered HTML, a strict Content
   Security Policy is set, and no remote content is loaded.
+- Downloaded skills are also untrusted. They cannot override application
+  safety rules or grant tools; their scripts are stored as data and never
+  executed automatically.
 - The API key is never logged. No telemetry.
 
 ## Tests
