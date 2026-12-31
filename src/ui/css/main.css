@@ -829,8 +829,6 @@
       padding-right: 2px;
     }
 
-    .session-list::-webkit-scrollbar { width: 4px; }
-    .session-list::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 4px; }
 
     .session-row { position: relative; display: flex; align-items: center; }
     .session-row .session-item { flex: 1; min-width: 0; }
@@ -1020,8 +1018,6 @@
       padding: 0 28px 16px;
     }
 
-    .workspace::-webkit-scrollbar { width: 6px; }
-    .workspace::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 6px; }
 
     [hidden] { display: none !important; }
 
@@ -1035,8 +1031,6 @@
       gap: 18px;
     }
 
-    .skills-view::-webkit-scrollbar { width: 6px; }
-    .skills-view::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 6px; }
 
     .skills-page-header {
       display: flex;
@@ -2281,3 +2275,21 @@ body .model-menu.glass {
 }
 .seg-btn:hover { color: var(--text-primary); }
 .seg-btn.active { background: var(--accent-soft); color: var(--accent-text); }
+
+/* Slim themed scrollbars for every panel (files, chat, skills, code blocks) */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  min-height: 36px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--line-strong);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
