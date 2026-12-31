@@ -157,7 +157,7 @@
               </button>
               <div class="approval-wrap">
                 <button type="button" class="perm-pill" id="permBtn" title="Approval policy">
-                  <span id="permDot" class="mode-dot" style="background:#6ee7b7;"></span>
+                  <span id="permDot" class="mode-dot" style="background:var(--success-text);"></span>
                   <span id="permLabel">Smart</span>
                 </button>
                 <div class="approval-menu glass" id="approvalMenu" role="menu">
@@ -364,6 +364,21 @@
           <option value="github-dark">GitHub Dark</option>
           <option value="phtalo">Phtalo</option>
         </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Session Confirm Modal -->
+  <div class="modal-backdrop" id="deleteSessionModal">
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="deleteSessionTitle" aria-describedby="deleteSessionText">
+      <div class="modal-header">
+        <div class="modal-title" id="deleteSessionTitle">Delete session?</div>
+        <button type="button" class="modal-close" id="deleteSessionClose" aria-label="Close">×</button>
+      </div>
+      <p class="confirm-text" id="deleteSessionText"></p>
+      <div class="confirm-actions">
+        <button type="button" class="btn-deny" id="deleteSessionCancel">Cancel</button>
+        <button type="button" class="btn-danger" id="deleteSessionConfirm">Delete</button>
       </div>
     </div>
   </div>

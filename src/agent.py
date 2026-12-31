@@ -248,9 +248,13 @@ class Agent:
         self, role: str, content: str | None, tool_calls=None, tool_call_id: str | None = None, usage=None
     ) -> None:
         if self.store and self.session_id:
-            self.store.append_message(
-                self.session_id, role, content, tool_calls, tool_call_id, usage
-            )
+            try:
+                self.store.append_message(
+                    self.session_id, role, content, tool_calls, tool_call_id, usage
+                )
+            except Exception:
+                # The session can be deleted while a step is still running.
+                return
             if role == "assistant" and content and content.strip():
                 if not self.store.get("onboarding_done"):
                     self.store.set("onboarding_done", True)

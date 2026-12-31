@@ -412,10 +412,20 @@ class Bridge:
         return {"ok": True}
 
     def delete_session(self, sid):
+        if not sid:
+            return {"ok": False, "error": "Missing session id."}
+        if self.agent_thread and self.agent_thread.is_alive():
+            running_sid = getattr(self.agent, "session_id", None)
+            if sid == self.current_session_id or sid == running_sid:
+                self.stop()
         self.store.delete_session(sid)
         if self.current_session_id == sid:
             self.current_session_id = None
-        return {"ok": True}
+        return {
+            "ok": True,
+            "sessions": self.store.list_sessions(),
+            "current_session": self.current_session_id,
+        }
 
     # ---------- chat ----------
 

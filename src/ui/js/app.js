@@ -390,16 +390,21 @@ function reconstructMessages(rows) {
   return { messages: out, tokens };
 }
 
+const TRASH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+
 function renderSessions() {
   sessionListEl.innerHTML = '';
   for (const session of state.sessions) {
+    const name = session.name || 'Session';
+    const row = document.createElement('div');
+    row.className = 'session-row' + (session.id === state.activeSessionId ? ' active' : '');
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'session-item' + (session.id === state.activeSessionId ? ' active' : '');
-    btn.title = session.name || 'Session';
+    btn.title = name;
     const title = document.createElement('span');
     title.className = 'session-title';
-    title.textContent = session.name || 'Session';
+    title.textContent = name;
     const time = document.createElement('span');
     time.className = 'session-time';
     time.textContent = relativeTime(session.updated_at);
@@ -409,8 +414,76 @@ function renderSessions() {
       closeMobileSidebar();
       openSession(session.id);
     });
-    sessionListEl.appendChild(btn);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'session-delete';
+    del.title = 'Delete session';
+    del.setAttribute('aria-label', 'Delete session: ' + name);
+    del.innerHTML = TRASH_ICON;
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeMobileSidebar();
+      openDeleteSessionModal(session);
+    });
+    row.appendChild(btn);
+    row.appendChild(del);
+    sessionListEl.appendChild(row);
   }
+}
+
+let pendingDeleteSessionId = null;
+
+function openDeleteSessionModal(session) {
+  pendingDeleteSessionId = session.id;
+  const name = session.name || 'Session';
+  $('deleteSessionText').textContent = 'Delete "' + name + '" and its messages? This cannot be undone.';
+  $('deleteSessionModal').classList.add('open');
+  $('deleteSessionCancel').focus();
+}
+
+function closeDeleteSessionModal() {
+  pendingDeleteSessionId = null;
+  $('deleteSessionModal').classList.remove('open');
+}
+
+async function confirmDeleteSession() {
+  if (!$('deleteSessionModal').classList.contains('open')) return;
+  const sid = pendingDeleteSessionId;
+  closeDeleteSessionModal();
+  if (!sid || !BRIDGE) return;
+  let res;
+  try {
+    res = await BRIDGE.delete_session(sid);
+  } catch (err) {
+    showToast('Could not delete session: ' + err.message);
+    refreshSessions();
+    return;
+  }
+  if (res && res.ok === false) {
+    showToast(res.error || 'Could not delete session');
+    refreshSessions();
+    return;
+  }
+  state.sessions = res && Array.isArray(res.sessions)
+    ? res.sessions
+    : state.sessions.filter((s) => s.id !== sid);
+  if (state.activeSessionId === sid) {
+    if (state.isGenerating) {
+      finalizeStreaming();
+      setGenerating(false);
+    }
+    state.activeSessionId = null;
+    state.messages = [];
+    state.streamingMsg = null;
+    state.openTools = new Set();
+    state.sessionTokens = 0;
+    state.cost = 0;
+    state.pendingApproval = false;
+    renderWorkspace();
+    renderStatus();
+  }
+  renderSessions();
+  showToast('Session deleted');
 }
 
 function renderOnboarding() {
@@ -523,13 +596,13 @@ function buildApprovalCard(tool) {
     note.className = 'approval-status-note';
     if (ap.decision === 'approved') {
       note.textContent = ap.auto ? '✓ Auto-approved (' + ap.policy + ')' : '✓ Approved — executed';
-      note.style.color = '#6ee7b7';
+      note.style.color = 'var(--success-text)';
     } else if (ap.decision === 'denied') {
       note.textContent = '✕ Denied — skipped';
-      note.style.color = '#fca5a5';
+      note.style.color = 'var(--danger-text)';
     } else {
       note.textContent = '✕ Approval request ended';
-      note.style.color = '#fca5a5';
+      note.style.color = 'var(--danger-text)';
     }
     card.appendChild(note);
   }
@@ -586,6 +659,7 @@ function renderWorkspace(forceBottom) {
   if (!hasActive) {
     emptyStateEl.style.display = state.onboardingDone ? 'none' : 'flex';
     messagesEl.classList.remove('visible');
+    messagesEl.innerHTML = '';
     starterChipsEl.style.display = 'flex';
     if (!state.onboardingDone) renderOnboarding();
     updateStatusNumbers();
@@ -619,8 +693,12 @@ function renderWorkspace(forceBottom) {
       if (msg.text || msg.streaming || !(msg.tools && msg.tools.length)) {
         const body = document.createElement('div');
         body.className = 'msg-body' + (msg.streaming ? ' streaming' : '');
-        if (msg.streaming) body.dataset.streaming = '1';
-        body.innerHTML = renderMarkdown(msg.text || '');
+        const html = renderMarkdown(msg.text || '');
+        body.innerHTML = html;
+        if (msg.streaming) {
+          body.dataset.streaming = '1';
+          body.__streamedHtml = html;
+        }
         wrap.appendChild(body);
       }
       for (let toolIndex = 0; toolIndex < (msg.tools || []).length; toolIndex++) {
@@ -635,11 +713,11 @@ function renderWorkspace(forceBottom) {
       wrap.className = 'msg assistant';
       const role = document.createElement('div');
       role.className = 'msg-role';
-      role.style.color = '#fca5a5';
+      role.style.color = 'var(--danger-text)';
       role.textContent = 'Error';
       const body = document.createElement('div');
       body.className = 'msg-body';
-      body.style.color = '#fecaca';
+      body.style.color = 'var(--error-text)';
       body.textContent = msg.text || '';
       wrap.appendChild(role);
       wrap.appendChild(body);
@@ -654,6 +732,216 @@ function renderWorkspace(forceBottom) {
 }
 
 let streamFrame = 0;
+
+// Keeps the live streaming bubble in place and fades in only the newly added text.
+const streamReducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+function isStreamFadeNode(node) {
+  return !!node && node.nodeType === 1 && node.hasAttribute('data-stream-fade');
+}
+
+function makeStreamFadeSpan(text) {
+  if (streamReducedMotion) return document.createTextNode(text);
+  const span = document.createElement('span');
+  span.className = 'stream-fade';
+  span.setAttribute('data-stream-fade', '1');
+  span.textContent = text;
+  return span;
+}
+
+// Once a fade ends, put plain text back so the bubble stays clean and fast.
+function mergeTextNeighbors(node) {
+  const parent = node.parentNode;
+  if (!parent) return;
+  const prev = node.previousSibling;
+  if (prev && prev.nodeType === 3) {
+    prev.appendData(node.data);
+    parent.removeChild(node);
+    node = prev;
+  }
+  const next = node.nextSibling;
+  if (next && next.nodeType === 3) {
+    node.appendData(next.data);
+    parent.removeChild(next);
+  }
+}
+
+messagesEl.addEventListener('animationend', (event) => {
+  const target = event.target;
+  if (!isStreamFadeNode(target)) return;
+  if (event.animationName && event.animationName !== 'cal-stream-fade') return;
+  const parent = target.parentNode;
+  if (!parent) return;
+  const text = document.createTextNode(target.textContent || '');
+  parent.replaceChild(text, target);
+  mergeTextNeighbors(text);
+});
+
+function trimStreamText(group, keep, parent) {
+  let remaining = keep;
+  let last = null;
+  for (const node of group) {
+    const len = node.textContent.length;
+    if (remaining <= 0) {
+      if (node.parentNode === parent) parent.removeChild(node);
+      continue;
+    }
+    if (len > remaining) {
+      node.textContent = node.textContent.slice(0, remaining);
+      remaining = 0;
+      last = node;
+      continue;
+    }
+    remaining -= len;
+    last = node;
+  }
+  return last;
+}
+
+function syncStreamingText(parent, group, newText, beforeNode) {
+  const last = group.length ? group[group.length - 1] : null;
+  const combined = group.map((n) => n.textContent).join('');
+  if (combined === newText) return last;
+  if (newText.startsWith(combined)) {
+    const suffix = newText.slice(combined.length);
+    if (!suffix) return last;
+    const span = makeStreamFadeSpan(suffix);
+    if (last) parent.insertBefore(span, last.nextSibling);
+    else parent.insertBefore(span, beforeNode);
+    return span;
+  }
+  // The text changed before its old end (formatting closed or a correction).
+  // Keep the already visible prefix untouched so its fade keeps running.
+  let common = 0;
+  const max = Math.min(combined.length, newText.length);
+  while (common < max && combined.charCodeAt(common) === newText.charCodeAt(common)) common += 1;
+  const kept = trimStreamText(group, common, parent);
+  const remainder = newText.slice(common);
+  if (!remainder) return kept;
+  const span = makeStreamFadeSpan(remainder);
+  if (kept && kept.parentNode === parent) parent.insertBefore(span, kept.nextSibling);
+  else parent.insertBefore(span, beforeNode);
+  return span;
+}
+
+function syncStreamingAttributes(live, next) {
+  for (const attr of Array.from(next.attributes)) {
+    if (live.getAttribute(attr.name) !== attr.value) live.setAttribute(attr.name, attr.value);
+  }
+  for (const attr of Array.from(live.attributes)) {
+    if (!next.hasAttribute(attr.name)) live.removeAttribute(attr.name);
+  }
+}
+
+// Wraps only the text past the already visible prefix in fade spans, so a formatting
+// change (for example ** turning bold) never makes old words fade a second time.
+function wrapNewElementText(root, visibleText) {
+  if (streamReducedMotion) return;
+  const text = root.textContent || '';
+  let skip = 0;
+  const max = Math.min(visibleText.length, text.length);
+  while (skip < max && visibleText.charCodeAt(skip) === text.charCodeAt(skip)) skip += 1;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  while (walker.nextNode()) textNodes.push(walker.currentNode);
+  for (const textNode of textNodes) {
+    const value = textNode.data;
+    if (!value) continue;
+    if (skip >= value.length) {
+      skip -= value.length;
+      continue;
+    }
+    const parent = textNode.parentNode;
+    if (!parent) continue;
+    const cut = skip;
+    skip = 0;
+    const span = document.createElement('span');
+    span.className = 'stream-fade';
+    span.setAttribute('data-stream-fade', '1');
+    if (cut > 0) {
+      parent.insertBefore(document.createTextNode(value.slice(0, cut)), textNode);
+      span.textContent = value.slice(cut);
+    } else {
+      span.textContent = value;
+    }
+    parent.replaceChild(span, textNode);
+  }
+}
+
+function prepareStreamElement(nextNode, visibleText) {
+  const clone = nextNode.cloneNode(true);
+  wrapNewElementText(clone, visibleText || '');
+  return clone;
+}
+
+function syncStreamingChildren(liveParent, nextParent) {
+  const liveNodes = Array.from(liveParent.childNodes);
+  const nextNodes = Array.from(nextParent.childNodes);
+  let cursor = 0;
+  let anchor = null;
+  let displaced = '';
+
+  const place = (node) => {
+    if (cursor < liveNodes.length && liveNodes[cursor].parentNode === liveParent) {
+      liveParent.insertBefore(node, liveNodes[cursor]);
+    } else if (anchor && anchor.parentNode === liveParent) {
+      liveParent.insertBefore(node, anchor.nextSibling);
+    } else {
+      liveParent.appendChild(node);
+    }
+    anchor = node;
+  };
+
+  for (const nextNode of nextNodes) {
+    if (nextNode.nodeType === 3) {
+      const group = [];
+      while (cursor < liveNodes.length && (liveNodes[cursor].nodeType === 3 || isStreamFadeNode(liveNodes[cursor]))) {
+        group.push(liveNodes[cursor]);
+        cursor += 1;
+      }
+      const beforeNode = cursor < liveNodes.length ? liveNodes[cursor] : null;
+      const last = syncStreamingText(liveParent, group, nextNode.data, beforeNode);
+      anchor = last;
+      displaced = '';
+      continue;
+    }
+    if (nextNode.nodeType !== 1) continue;
+
+    // Text that sat where an element now belongs (for example ** turning bold).
+    while (cursor < liveNodes.length && (liveNodes[cursor].nodeType === 3 || isStreamFadeNode(liveNodes[cursor]))) {
+      displaced += liveNodes[cursor].textContent || '';
+      liveParent.removeChild(liveNodes[cursor]);
+      cursor += 1;
+    }
+    const currentNode = cursor < liveNodes.length ? liveNodes[cursor] : null;
+    if (currentNode && currentNode.nodeType === 1 && currentNode.tagName === nextNode.tagName) {
+      syncStreamingAttributes(currentNode, nextNode);
+      syncStreamingChildren(currentNode, nextNode);
+      anchor = currentNode;
+      cursor += 1;
+    } else if (currentNode && currentNode.nodeType === 1) {
+      displaced = currentNode.textContent || '';
+      liveParent.removeChild(currentNode);
+      cursor += 1;
+      place(prepareStreamElement(nextNode, displaced));
+    } else {
+      place(prepareStreamElement(nextNode, displaced));
+    }
+    displaced = '';
+  }
+  while (cursor < liveNodes.length) {
+    const node = liveNodes[cursor];
+    if (node.parentNode === liveParent) liveParent.removeChild(node);
+    cursor += 1;
+  }
+}
+
+function syncStreamingHtml(node, html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  syncStreamingChildren(node, template.content);
+}
+
 function updateStreamingNode() {
   if (streamFrame) return;
   streamFrame = requestAnimationFrame(() => {
@@ -667,7 +955,11 @@ function updateStreamingNode() {
       return;
     }
     const stick = isNearBottom();
-    node.innerHTML = renderMarkdown(current.text || '');
+    const html = renderMarkdown(current.text || '');
+    if (node.__streamedHtml !== html) {
+      syncStreamingHtml(node, html);
+      node.__streamedHtml = html;
+    }
     if (stick) scrollToBottom();
   });
 }
@@ -690,7 +982,7 @@ function renderStatus() {
   $('modeToggleBtn').classList.toggle('build', state.mode === 'Build');
   $('permLabel').textContent = state.perms;
   $('statusApproval').textContent = state.perms;
-  $('permDot').style.background = state.perms === 'Auto' ? '#fca5a5' : state.perms === 'Manual' ? '#fcd34d' : '#6ee7b7';
+  $('permDot').style.background = state.perms === 'Auto' ? 'var(--danger-text)' : state.perms === 'Manual' ? 'var(--warn-text)' : 'var(--success-text)';
   $('persistBtn').classList.toggle('active', state.persistent);
   $('settingsPersistSwitch').classList.toggle('on', state.persistent);
   $('settingsProSwitch').classList.toggle('on', state.proMode);
@@ -1525,7 +1817,7 @@ function showProviderView(view, otherKey) {
     providerModelField.style.display = otherKey === 'custom' ? 'block' : 'none';
     customModelName.value = '';
     providerNote.textContent = state.keyringMessage || meta.note || '';
-    providerNote.style.color = state.keyringMessage ? '#fcd34d' : '';
+    providerNote.style.color = state.keyringMessage ? 'var(--warn-text)' : '';
   }
 }
 
@@ -1588,6 +1880,10 @@ function bindEvents() {
     renderStatus();
     $('settingsModal').classList.add('open');
   });
+
+  $('deleteSessionCancel').addEventListener('click', closeDeleteSessionModal);
+  $('deleteSessionClose').addEventListener('click', closeDeleteSessionModal);
+  $('deleteSessionConfirm').addEventListener('click', confirmDeleteSession);
 
   $('toggleConnBtn').addEventListener('click', () => {
     $('settingsModal').classList.remove('open');
