@@ -220,26 +220,6 @@
                 <span class="mode-dot"></span>
                 <span id="modeLabel">Plan</span>
               </button>
-              <div class="approval-wrap">
-                <button type="button" class="perm-pill" id="permBtn" title="Approval policy">
-                  <span id="permDot" class="mode-dot" style="background:var(--success-text);"></span>
-                  <span id="permLabel">Smart</span>
-                </button>
-                <div class="approval-menu glass" id="approvalMenu" role="menu">
-                  <button type="button" class="approval-opt" data-approval="Manual">
-                    <span class="approval-opt-title">Manual <span class="risk-badge risk-med">Strict</span></span>
-                    <span class="approval-opt-desc">Ask for your approval before every command or file edit.</span>
-                  </button>
-                  <button type="button" class="approval-opt active" data-approval="Smart">
-                    <span class="approval-opt-title">Smart <span class="risk-badge risk-low">Risk-aware</span></span>
-                    <span class="approval-opt-desc">Auto-runs safe actions; pauses and weighs risk for destructive commands.</span>
-                  </button>
-                  <button type="button" class="approval-opt" data-approval="Auto">
-                    <span class="approval-opt-title">Auto-approve <span class="risk-badge risk-high">Full</span></span>
-                    <span class="approval-opt-desc">Runs all commands and edits without pausing.</span>
-                  </button>
-                </div>
-              </div>
               <button type="button" class="persist-pill" id="persistBtn" title="Keep running nonstop until the task is complete">
                 <span aria-hidden="true">∞</span>
                 <span>Persistent</span>
@@ -267,7 +247,7 @@
         <div class="status-group">
           <span class="status-item">model: <span class="status-val" id="statusModel">—</span></span>
           <span class="status-item">mode: <span class="status-val" id="statusMode">Plan</span></span>
-          <span class="status-item">approval: <span class="status-val" id="statusApproval">Smart</span></span>
+          <button type="button" class="status-item status-btn" id="statusApprovalBtn" title="Change approval policy" aria-haspopup="menu" aria-expanded="false">approval: <span class="status-val" id="statusApproval">Smart</span><span class="status-caret" aria-hidden="true">▾</span></button>
           <span class="status-item" id="statusLoopWrap" style="display:none;">loop: <span class="status-val" style="color:var(--accent-text);">∞ nonstop</span></span>
           <span class="status-item pro-only">ctx: <span class="ctx-bar"><span class="ctx-fill" id="ctxFill"></span></span> <span class="status-val" id="statusCtx">0%</span></span>
           <span class="status-item">tokens: <span class="status-val" id="statusTokens">unknown</span></span>
@@ -462,6 +442,21 @@
         <button type="button" class="btn-danger" id="deleteSessionConfirm">Delete</button>
       </div>
     </div>
+  </div>
+
+  <div class="approval-menu glass" id="approvalMenu" role="menu" aria-label="Approval policy">
+    <button type="button" class="approval-opt" data-approval="Manual">
+      <span class="approval-opt-title">Manual <span class="risk-badge risk-med">Strict</span></span>
+      <span class="approval-opt-desc">Ask for your approval before every command or file edit.</span>
+    </button>
+    <button type="button" class="approval-opt active" data-approval="Smart">
+      <span class="approval-opt-title">Smart <span class="risk-badge risk-low">Risk-aware</span></span>
+      <span class="approval-opt-desc">Auto-runs safe actions; pauses and weighs risk for destructive commands.</span>
+    </button>
+    <button type="button" class="approval-opt" data-approval="Auto">
+      <span class="approval-opt-title">Auto-approve <span class="risk-badge risk-high">Full</span></span>
+      <span class="approval-opt-desc">Runs all commands and edits without pausing.</span>
+    </button>
   </div>
 
   <div class="toast" id="toast"></div>

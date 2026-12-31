@@ -1074,9 +1074,7 @@ function renderStatus() {
   $('modeLabel').textContent = state.mode;
   $('statusMode').textContent = state.mode;
   $('modeToggleBtn').classList.toggle('build', state.mode === 'Build');
-  $('permLabel').textContent = state.perms;
   $('statusApproval').textContent = state.perms;
-  $('permDot').style.background = state.perms === 'Auto' ? 'var(--danger-text)' : state.perms === 'Manual' ? 'var(--warn-text)' : 'var(--success-text)';
   $('persistBtn').classList.toggle('active', state.persistent);
   $('settingsPersistSwitch').classList.toggle('on', state.persistent);
   $('settingsProSwitch').classList.toggle('on', state.proMode);
@@ -1096,7 +1094,7 @@ function closeModelMenu() {
 }
 
 function openModelMenu() {
-  approvalMenu.classList.remove('open');
+  closeApprovalMenu();
   slashMenu.classList.remove('open');
   renderModelSelect();
   modelMenu.classList.add('open');
@@ -1402,6 +1400,9 @@ function renderSkills() {
       const installed = installedTab || item.installed;
       const enabled = item.enabled !== false;
       const available = item.available !== false;
+      const userInvocable = item.user_invocable !== false;
+      const userInvoked = !available && Boolean(item.user_invoked) && userInvocable;
+      const usable = available || userInvoked;
       const dependencies = Array.isArray(item.dependencies) ? item.dependencies : [];
       const details = state.skillsViewed[name];
       const source = item.source || item.repository || item.repo_url || state.skillsRepo;
@@ -1410,15 +1411,18 @@ function renderSkills() {
         : item.license && (item.license.name || item.license.spdx_id);
       const actions = [];
       if (installedTab || installed) {
-        if (available) {
+        if (usable) {
+          if (enabled && userInvocable) {
+            actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="use" data-skill-name="' + escapeHtml(name) + '">Use</button>');
+          }
           actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="toggle" data-skill-name="' + escapeHtml(name) + '">' + (enabled ? 'Disable' : 'Enable') + '</button>');
         }
         if (item.update_available) actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="update" data-skill-name="' + escapeHtml(name) + '">Update</button>');
         actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="uninstall" data-skill-name="' + escapeHtml(name) + '">Uninstall</button>');
       } else {
-        actions.push('<button type="button" class="modal-submit" data-skill-action="install" data-skill-name="' + escapeHtml(name) + '" data-skill-path="' + escapeHtml(item.path || item.skill_path || '') + '" data-skill-repo="' + escapeHtml(item.repository || item.repo_url || state.skillsRepo) + '"' + (available ? '' : ' disabled') + '>Install</button>');
+        actions.push('<button type="button" class="modal-submit" data-skill-action="install" data-skill-name="' + escapeHtml(name) + '" data-skill-path="' + escapeHtml(item.path || item.skill_path || '') + '" data-skill-repo="' + escapeHtml(item.repository || item.repo_url || state.skillsRepo) + '"' + (usable ? '' : ' disabled') + '>Install</button>');
       }
-      if (installed && available) {
+      if (installed && usable) {
         actions.push('<button type="button" class="btn-ghost-sm" data-skill-action="view" data-skill-name="' + escapeHtml(name) + '">' + (details ? 'Hide instructions' : 'View instructions') + '</button>');
       }
       const dependencyText = dependencies.length ? dependencies.join(', ') : 'None listed';
@@ -1448,10 +1452,28 @@ function renderSkills() {
             : '') +
           '</div>'
         : '';
+      let pillClass = 'disabled';
+      let pillText = 'Unavailable';
+      if (installed) {
+        if (!enabled) {
+          pillText = 'Disabled';
+        } else if (available) {
+          pillClass = 'enabled';
+          pillText = 'Enabled';
+        } else if (userInvoked) {
+          pillClass = 'enabled';
+          pillText = 'User-invoked';
+        }
+      } else if (available) {
+        pillText = item.category || 'Available';
+      } else if (userInvoked) {
+        pillClass = 'enabled';
+        pillText = 'User-invoked';
+      }
       return '<article class="skills-card">' +
         '<div class="skills-card-top"><div><h2>' + escapeHtml(name) + '</h2>' +
         '<p>' + escapeHtml(item.description || 'No description provided.') + '</p></div>' +
-        '<span class="skills-state-pill ' + (available ? (enabled ? 'enabled' : 'disabled') : 'disabled') + '">' + (available ? (installed ? (enabled ? 'Enabled' : 'Disabled') : escapeHtml(item.category || 'Available')) : 'Unavailable') + '</span></div>' +
+        '<span class="skills-state-pill ' + pillClass + '">' + escapeHtml(pillText) + '</span></div>' +
         (item.reason ? '<p class="skills-unavailable">' + escapeHtml(item.reason) + '</p>' : '') +
         '<dl class="skills-meta">' +
         '<div><dt>Source</dt><dd>' + escapeHtml(source) + '</dd></div>' +
@@ -1468,14 +1490,44 @@ function renderSkills() {
   if (managerStatus && managerStatus.syncing) statusParts.push('Updating default skills in the background…');
   if (managerStatus && managerStatus.updater_error) statusParts.push(managerStatus.updater_error);
   status.classList.toggle('skills-status-error', Boolean(managerStatus && managerStatus.updater_error));
-  if (managerStatus && managerStatus.last_sync) statusParts.push('Last sync: ' + managerStatus.last_sync);
+  if (managerStatus && managerStatus.last_sync) statusParts.push('Last sync: ' + formatDate(managerStatus.last_sync));
   const unavailableDefaults = managerStatus && Array.isArray(managerStatus.defaults)
-    ? managerStatus.defaults.filter((item) => item.available === false)
+    ? managerStatus.defaults.filter((item) => (
+      item.available === false && item.user_invoked !== true && item.user_invocable !== true
+    ))
     : [];
-  unavailableDefaults.forEach((item) => {
+  unavailableDefaults.slice(0, 3).forEach((item) => {
     statusParts.push((item.skill_path || item.name || 'Default skill') + ': ' + (item.reason || 'unavailable'));
   });
+  if (unavailableDefaults.length > 3) {
+    statusParts.push('and ' + (unavailableDefaults.length - 3) + ' more unavailable defaults');
+  }
   status.textContent = statusParts.join(' · ');
+}
+
+function renderSkillSlashItems() {
+  if (!slashMenu) return;
+  slashMenu.querySelectorAll('[data-skill-item]').forEach((el) => el.remove());
+  const skills = (state.skillsInstalled || [])
+    .filter((skill) => skill && skill.name && skill.enabled !== false && skill.user_invocable !== false)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const frag = document.createDocumentFragment();
+  skills.forEach((skill) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'slash-item';
+    item.dataset.cmd = '/' + skill.name + ' ';
+    item.dataset.skillItem = '1';
+    const cmd = document.createElement('span');
+    cmd.className = 'slash-cmd';
+    cmd.textContent = '/' + skill.name;
+    const desc = document.createElement('span');
+    desc.className = 'slash-desc';
+    desc.textContent = skill.description || 'Installed skill';
+    item.append(cmd, desc);
+    frag.appendChild(item);
+  });
+  slashMenu.appendChild(frag);
 }
 
 async function loadSkillsState() {
@@ -1492,6 +1544,7 @@ async function loadSkillsState() {
   } finally {
     state.skillsLoading = false;
     renderSkills();
+    renderSkillSlashItems();
   }
 }
 
@@ -1514,6 +1567,8 @@ async function discoverSkills(repository) {
         installed: true,
         enabled: installed.enabled,
         available: installed.available,
+        user_invoked: installed.user_invoked,
+        user_invocable: installed.user_invocable,
         reason: installed.reason,
         update_available: installed.update_available,
       } : item;
@@ -1530,6 +1585,17 @@ async function runSkillAction(action, button) {
   const name = button.dataset.skillName;
   const repo = button.dataset.skillRepo;
   const path = button.dataset.skillPath;
+  if (action === 'use') {
+    setAppView('chat');
+    const existing = promptInput.value.trim();
+    promptInput.value = '/' + name + (existing ? ' ' + existing : ' ');
+    slashMenu.classList.remove('open');
+    autoResize();
+    updateSendButton();
+    promptInput.focus();
+    promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
+    return;
+  }
   button.disabled = true;
   state.skillsError = '';
   try {
@@ -2006,7 +2072,7 @@ function updateSlashMenu() {
   state.slashIndex = Math.min(state.slashIndex, items.length - 1);
   if (state.slashIndex < 0) state.slashIndex = 0;
   items[state.slashIndex].classList.add('selected');
-  approvalMenu.classList.remove('open');
+  closeApprovalMenu();
   closeModelMenu();
   slashMenu.classList.add('open');
 }
@@ -2492,10 +2558,31 @@ function setMode(mode) {
   if (BRIDGE) BRIDGE.save_settings({ mode: state.mode === 'Build' ? 'Act' : 'Plan' }).catch(() => {});
 }
 
+function closeApprovalMenu() {
+  approvalMenu.classList.remove('open');
+  const button = $('statusApprovalBtn');
+  if (button) button.setAttribute('aria-expanded', 'false');
+}
+
+function openApprovalMenu() {
+  const button = $('statusApprovalBtn');
+  if (!button) return;
+  slashMenu.classList.remove('open');
+  closeModelMenu();
+  const rect = button.getBoundingClientRect();
+  const width = Math.min(290, Math.max(180, window.innerWidth - 16));
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  approvalMenu.style.width = width + 'px';
+  approvalMenu.style.left = left + 'px';
+  approvalMenu.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + 'px';
+  approvalMenu.classList.add('open');
+  button.setAttribute('aria-expanded', 'true');
+}
+
 function setApproval(policy) {
   const allowed = ['Manual', 'Smart', 'Auto'];
   state.perms = allowed.includes(policy) ? policy : 'Smart';
-  approvalMenu.classList.remove('open');
+  closeApprovalMenu();
   renderStatus();
   renderInspector();
   if (BRIDGE) BRIDGE.save_settings({ approval: state.perms }).catch(() => {});
@@ -2598,11 +2685,10 @@ function bindEvents() {
     showToast('Mode: ' + state.mode + (state.mode === 'Plan' ? ' (read-only tools)' : ' (tools need approval)'));
   });
 
-  $('permBtn').addEventListener('click', (e) => {
+  $('statusApprovalBtn').addEventListener('click', (e) => {
     e.stopPropagation();
-    slashMenu.classList.remove('open');
-    closeModelMenu();
-    approvalMenu.classList.toggle('open');
+    if (approvalMenu.classList.contains('open')) closeApprovalMenu();
+    else openApprovalMenu();
   });
 
   $$('.approval-opt').forEach((opt) => {
@@ -2830,14 +2916,14 @@ function bindEvents() {
     }
   });
 
-  $$('.slash-item').forEach((item) => {
-    item.addEventListener('click', () => {
-      promptInput.value = item.dataset.cmd;
-      slashMenu.classList.remove('open');
-      autoResize();
-      updateSendButton();
-      promptInput.focus();
-    });
+  slashMenu.addEventListener('click', (e) => {
+    const item = e.target.closest('.slash-item');
+    if (!item) return;
+    promptInput.value = item.dataset.cmd;
+    slashMenu.classList.remove('open');
+    autoResize();
+    updateSendButton();
+    promptInput.focus();
   });
 
   starterChipsEl.addEventListener('click', (e) => {
@@ -2866,14 +2952,16 @@ function bindEvents() {
       e.preventDefault();
       showToast(link.getAttribute('href'));
     }
-    if (!e.target.closest('.approval-wrap')) approvalMenu.classList.remove('open');
+    if (!e.target.closest('#statusApprovalBtn') && !e.target.closest('#approvalMenu')) closeApprovalMenu();
     if (!e.target.closest('.composer-shell')) slashMenu.classList.remove('open');
     if (!e.target.closest('.model-picker')) closeModelMenu();
   });
 
+  window.addEventListener('resize', closeApprovalMenu);
+
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
-    approvalMenu.classList.remove('open');
+    closeApprovalMenu();
     slashMenu.classList.remove('open');
     closeModelMenu();
     const openModals = $$('.modal-backdrop.open');
@@ -3041,6 +3129,7 @@ async function boot() {
   updateSendButton();
   updateStatusNumbers();
   await loadState();
+  loadSkillsState();
 }
 
 function startWhenBridgeReady() {

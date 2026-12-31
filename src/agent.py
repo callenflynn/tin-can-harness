@@ -445,11 +445,25 @@ class Agent:
         for skill in skills:
             name = skill.get("name") or "unnamed"
             description = skill.get("description") or "No description."
-            availability = "available" if skill.get("available") else "unavailable"
+            if skill.get("available"):
+                availability = "available"
+            elif skill.get("user_invoked"):
+                availability = "user-invoked: the user starts it with /" + name
+            else:
+                availability = "unavailable"
             deps = skill.get("dependencies") or []
             suffix = "; requires " + ", ".join(deps) if deps else ""
-            reason = "; " + skill["reason"] if not skill.get("available") and skill.get("reason") else ""
+            reason = (
+                "; " + skill["reason"]
+                if not skill.get("available") and not skill.get("user_invoked") and skill.get("reason")
+                else ""
+            )
             lines.append(f"- {name} [{availability}]{suffix}: {description}{reason}")
+        if any(skill.get("user_invoked") for skill in skills):
+            lines.append(
+                "Skills marked user-invoked are started by the user with /name; their SKILL.md "
+                "is included in the user message when they do."
+            )
         mode = (self.ponytail_mode or "").strip().lower()
         if mode in ("lite", "full", "ultra") and any(
             skill.get("name") == "ponytail" for skill in skills
@@ -501,6 +515,15 @@ class Agent:
         finally:
             self._emit({"type": "done"})
 
+    def _expand_user_text(self, text: str) -> str:
+        expand = getattr(self.skill_manager, "expand_invocation", None)
+        if not callable(expand):
+            return text
+        try:
+            return expand(text) or text
+        except Exception:
+            return text
+
     def _run(self, user_text: str) -> None:
         self._stop.clear()
         self._pending_approval_call = None
@@ -508,7 +531,7 @@ class Agent:
         if self.store and self.session_id:
             messages = self._load_history_messages()
         if user_text and user_text.strip():
-            messages.append({"role": "user", "content": user_text})
+            messages.append({"role": "user", "content": self._expand_user_text(user_text)})
             self._log_message("user", user_text)
             self._emit({"type": "user_message", "text": user_text})
 
@@ -957,6 +980,8 @@ class Agent:
                     {"role": "tool", "tool_call_id": row["tool_call_id"] or "", "content": content}
                 )
             else:
+                if role == "user":
+                    content = self._expand_user_text(content)
                 messages.append({"role": role, "content": content})
         messages.insert(0, {"role": "system", "content": self._system_prompt()})
         return self._compress(messages)

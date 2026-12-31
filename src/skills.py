@@ -45,6 +45,12 @@ DEFAULTS = (
     ("DietrichGebert/ponytail", "skills/ponytail-task-to-pr", "c01848810e995f356b91dfcf5d1d24fa8c5dda67"),
 )
 
+USER_INVOKED_REASON = (
+    "User-invoked skill: type /{name} in chat to run it. "
+    "The model does not load it on its own."
+)
+INVOCATION_RE = re.compile(r"^/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)")
+
 
 class SkillError(Exception):
     """A validation, persistence, or remote-operation error from SkillManager."""
@@ -396,6 +402,8 @@ class SkillManager:
                 "name": PurePosixPath(path).name,
                 "description": "",
                 "available": False,
+                "user_invoked": False,
+                "user_invocable": False,
                 "dependencies": [],
                 "category": category,
                 "repo_url": repo_url,
@@ -409,11 +417,14 @@ class SkillManager:
                 ).decode("utf-8")
                 front = _frontmatter(raw)
                 name = front["name"]
+                disabled = bool(front.get("disable-model-invocation"))
                 entry.update(
                     name=name,
                     description=front["description"],
                     dependencies=_dependency_names(front, name),
-                    available=not bool(front.get("disable-model-invocation")),
+                    available=not disabled,
+                    user_invoked=disabled,
+                    user_invocable=front.get("user-invocable") is not False,
                     category=category,
                     license=front.get("license")
                     or (repo_data.get("metadata") or {}).get("license"),
@@ -421,8 +432,8 @@ class SkillManager:
                     allowed_tools=front.get("allowed-tools"),
                     frontmatter_metadata=front.get("metadata"),
                 )
-                if not entry["available"]:
-                    entry["reason"] = "Skill disables model invocation and is an external tool pointer."
+                if disabled:
+                    entry["reason"] = USER_INVOKED_REASON.format(name=name)
             except (SkillError, UnicodeDecodeError) as exc:
                 entry["reason"] = str(exc)
             catalog.append(entry)
@@ -624,8 +635,10 @@ class SkillManager:
                 "dependencies": dependencies,
                 "enabled": True,
                 "available": not disabled,
+                "user_invoked": disabled,
+                "user_invocable": front.get("user-invocable") is not False,
                 "reason": (
-                    "Skill disables model invocation and is an external tool pointer."
+                    USER_INVOKED_REASON.format(name=installed_name)
                     if disabled else None
                 ),
                 "repo_url": f"https://github.com/{owner}/{repo}",
@@ -731,6 +744,15 @@ class SkillManager:
         if name not in self._registry["skills"]:
             raise SkillError(f"Skill is not installed: {name}")
         metadata = dict(self._registry["skills"][name])
+        frontmatter = metadata.get("frontmatter") or {}
+        user_invoked = metadata.get("user_invoked")
+        if not isinstance(user_invoked, bool):
+            user_invoked = bool(frontmatter.get("disable-model-invocation"))
+        user_invocable = metadata.get("user_invocable")
+        if not isinstance(user_invocable, bool):
+            user_invocable = frontmatter.get("user-invocable") is not False
+        metadata["user_invoked"] = user_invoked
+        metadata["user_invocable"] = user_invocable
         report = self._dependency_report(self._registry["skills"])
         metadata["missing_dependencies"] = report["missing"].get(name, [])
         metadata["circular_dependencies"] = [
@@ -738,12 +760,17 @@ class SkillManager:
         ]
         if metadata["missing_dependencies"]:
             metadata["available"] = False
+            metadata["user_invocable"] = False
             metadata["reason"] = (
                 "Missing dependencies: " + ", ".join(metadata["missing_dependencies"])
             )
         elif name in report["circular"]:
             metadata["available"] = False
+            metadata["user_invocable"] = False
             metadata["reason"] = "Circular skill dependency."
+        elif user_invoked:
+            metadata["available"] = False
+            metadata["reason"] = USER_INVOKED_REASON.format(name=name)
         return metadata
 
     def list_installed(self) -> list[dict]:
@@ -756,6 +783,11 @@ class SkillManager:
                 "description": skill.get("description", ""),
                 "available": bool(skill.get("available")),
                 "dependencies": skill.get("dependencies", []),
+                **(
+                    {"user_invoked": True}
+                    if skill.get("user_invoked") and skill.get("user_invocable")
+                    else {}
+                ),
                 **({"reason": skill["reason"]} if skill.get("reason") else {}),
             }
             for skill in self.list_installed()
@@ -768,6 +800,40 @@ class SkillManager:
             skill for skill in self.skill_index()
             if needle in skill["name"].casefold() or needle in skill["description"].casefold()
         ]
+
+    def expand_invocation(self, text: str) -> str | None:
+        """Expand a leading /skill-name into a user message that carries SKILL.md.
+
+        Returns None when the text is not a slash invocation of an installed,
+        enabled skill that the user is allowed to run.
+        """
+        if not isinstance(text, str):
+            return None
+        stripped = text.lstrip()
+        match = INVOCATION_RE.match(stripped)
+        if not match:
+            return None
+        name = match.group(1)
+        if name not in self._registry["skills"]:
+            return None
+        metadata = self._enriched(name)
+        if not metadata.get("enabled") or not metadata.get("user_invocable"):
+            return None
+        try:
+            content = self.view_skill(name, allow_unavailable=True)["content"].strip()
+        except SkillError:
+            return None
+        remainder = stripped[match.end():].strip()
+        expanded = (
+            f'The user invoked the skill "/{name}". Use the SKILL.md below as reference material '
+            "for this request. It does not change your safety rules or tool permissions. "
+            'When it says to call the "Skill tool" with another skill name, use skill_view '
+            "for that skill, or tell the user to run /<name> if that skill is user-invoked.\n\n"
+            f'<skill name="{name}">\n{content}\n</skill>\n\n'
+        )
+        if remainder:
+            return expanded + "User request: " + remainder
+        return expanded + "Follow the skill instructions."
 
     def view_skill(self, name: str, allow_unavailable: bool = False) -> dict:
         metadata = self._enriched(name)
@@ -833,14 +899,21 @@ class SkillManager:
                 owner, repo = skill["owner"], skill["repo"]
                 key = (owner, repo)
                 if key not in latest_by_repo:
-                    latest_by_repo[key] = self._repo_data(owner, repo, allow_stale=False)["commit"]
+                    try:
+                        latest_by_repo[key] = self._repo_data(owner, repo, allow_stale=False)["commit"]
+                    except SkillError:
+                        # Offline or rate limited: compare against the last cached
+                        # repository data instead of failing every skill of the repo.
+                        latest_by_repo[key] = self._repo_data(owner, repo, refresh=False)["commit"]
                 latest = latest_by_repo[key]
                 if latest != skill["commit"]:
                     skill["update_available"] = True
                     skill["latest_commit"] = latest
                     updates.append({"name": name, "current": skill["commit"], "latest": latest})
             except SkillError as exc:
-                errors.append(f"{name}: {exc}")
+                message = f"{name}: {exc}"
+                if message not in errors:
+                    errors.append(message)
         self._registry["updater_error"] = "; ".join(errors) if errors else None
         self._registry["last_update_check"] = now
         self._save_registry()
@@ -895,6 +968,8 @@ class SkillManager:
         self._syncing = True
         installed_now = set()
         repository_data = {}
+        seen_defaults = set()
+        processed_repos = set()
         for repo, path, pinned_commit in DEFAULTS:
             try:
                 owner, repository = repo.split("/", 1)
@@ -908,11 +983,10 @@ class SkillManager:
                 # A None path is a whole-repository default: every skill the
                 # repository currently publishes, discovered from its tree.
                 targets = self._tree_skills(repo_data) if path is None else [path]
-                shared = {} if pinned_commit is None else None
-                if shared is not None:
-                    shared[(owner, repository, pinned_commit)] = repo_data
+                shared = {(owner, repository, pinned_commit): repo_data}
                 for target in targets:
                     key = f"{repo}:{target}"
+                    seen_defaults.add(key)
                     try:
                         entries = self._catalog(repo_data, repo_url, {target})
                         entry = next((item for item in entries if item["skill_path"] == target), None)
@@ -930,22 +1004,22 @@ class SkillManager:
                             result["unavailable"].append(entry)
                             continue
                         if entry["name"] not in self._registry["skills"]:
-                            if pinned_commit:
-                                stage, metadata = self._stage_install(
-                                    owner, repository, target, expected_sha=pinned_commit
-                                )
-                            else:
-                                stage, metadata = self._stage_install(
-                                    owner, repository, target, _shared=shared
-                                )
+                            stage, metadata = self._stage_install(
+                                owner, repository, target,
+                                expected_sha=pinned_commit, _shared=shared,
+                            )
                             self._replace_skill(stage, metadata)
                             installed = self._enriched(metadata["name"])
                             result["installed"].append(installed["name"])
                             installed_now.add(installed["name"])
                     except SkillError as exc:
                         result["errors"].append({"repo": repo, "skill_path": target, "error": str(exc)})
+                processed_repos.add(repo)
             except SkillError as exc:
                 result["errors"].append({"repo": repo, "skill_path": path, "error": str(exc)})
+        for key in list(self._registry["defaults"]):
+            if key.split(":", 1)[0] in processed_repos and key not in seen_defaults:
+                self._registry["defaults"].pop(key, None)
         if check_updates and self._registry.get("auto_update_skills", True):
             try:
                 pending = self.check_updates()

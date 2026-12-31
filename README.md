@@ -46,13 +46,10 @@ The app opens a ~1200x800 window. On a headless machine you can test with
 
 - **Plan:** list, read, search only. Write and command tools are not offered
   by the backend at all (enforced in Python).
-- **Act:** all tools. What waits for your Allow/Deny depends on the approval
-  policy (checked in Python, never only in JavaScript): **Manual** shows a diff
-  or the exact command for every write and command; **Smart** runs file edits
-  inside the project folder directly (the diff still appears in the transcript)
-  and pauses only for risky or destructive commands and credential reads;
-  **Auto** runs everything without pausing. The approval dialog states plainly
-  that an approved shell command is **not sandboxed**.
+- **Act:** all tools. `write_file`, `edit_file`, and `run_command` show a diff
+  or the exact command and wait for your Allow/Deny — checked in Python, never
+  only in JavaScript. The approval dialog states plainly that an approved shell
+  command is **not sandboxed**.
 
 ## Agent loop
 
@@ -93,8 +90,13 @@ The built-in starter skills installed on first run are every skill published in
 `mattpocock/skills` (Matt Pocock), `frontend-design` (Anthropic) and the
 Ponytail suite (Dietrich Gebert). Whole-repository defaults install every skill
 the repository currently publishes and pick up newly published skills on later
-syncs without a code change; skills that disable model invocation are installed
-but reported as unavailable external tool pointers.
+syncs without a code change.
+
+Skills that declare `disable-model-invocation: true` are user-invoked: the
+agent does not load them on its own. Run one by typing `/skill-name` in the
+composer (the `/` menu lists installed skills) or with the Use button on the
+Skills page. The skill's `SKILL.md` is added to that request and to the
+conversation history when it is replayed.
 
 ## Subagents
 

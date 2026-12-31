@@ -167,7 +167,7 @@ def test_install_from_github_blob_skill_url(tmp_path):
     assert installed["skill_path"] == "skills/sample"
 
 
-def test_dependencies_and_unusable_tool_pointer(tmp_path):
+def test_dependencies_and_user_invoked_skills(tmp_path):
     manager, client = _installable_manager(tmp_path)
     manager.install_skill("https://github.com/acme/demo", "skills/sample", name="grilling")
     client.frontmatter = (
@@ -178,13 +178,50 @@ def test_dependencies_and_unusable_tool_pointer(tmp_path):
     grill = next(item for item in manager.list_installed() if item["name"] == "grill-me")
     assert grill["dependencies"] == ["grilling"]
     assert grill["available"] is False
-    assert "external tool pointer" in grill["reason"]
+    assert grill["user_invoked"] is True
+    assert grill["user_invocable"] is True
+    assert "User-invoked" in grill["reason"]
     assert manager.status()["missing_dependencies"] == {}
-    with pytest.raises(SkillError, match="external tool pointer"):
+    with pytest.raises(SkillError, match="User-invoked"):
         manager.view_skill("grill-me")
+    expanded = manager.expand_invocation("/grill-me sharpen the plan")
+    assert '<skill name="grill-me">' in expanded
+    assert "Call the external Skill tool." in expanded
+    assert expanded.endswith("User request: sharpen the plan")
+    assert manager.expand_invocation("/not-a-skill hello") is None
+    assert manager.expand_invocation("/tmp/file") is None
+    manager.set_enabled("grill-me", False)
+    assert manager.expand_invocation("/grill-me") is None
+    manager.set_enabled("grill-me", True)
     manager.uninstall("grilling")
     assert manager.status()["missing_dependencies"] == {"grill-me": ["grilling"]}
     assert not next(item for item in manager.skill_index() if item["name"] == "grill-me")["available"]
+    assert manager.expand_invocation("/grill-me") is None
+
+
+def test_sync_defaults_reuses_repo_data_and_check_updates_falls_back_to_cache(tmp_path, monkeypatch):
+    manager, client = _installable_manager(tmp_path)
+    calls = []
+    original_get = client.get
+
+    def counting_get(url, headers=None):
+        if "api.github.com" in url:
+            calls.append(url)
+        return original_get(url, headers)
+
+    client.get = counting_get
+    monkeypatch.setattr(skills, "DEFAULTS", (("acme/demo", "skills/sample", None),))
+    result = manager.sync_defaults(check_updates=False)
+    assert result["installed"] == ["sample"], result
+    assert len(calls) == 3, calls
+    assert manager.check_updates() == []
+
+    def offline_get(url, headers=None):
+        raise OSError("offline")
+
+    client.get = offline_get
+    assert manager.check_updates() == []
+    assert manager.status()["updater_error"] is None
 
 
 class WholeRepoGitHub(GitHub):
