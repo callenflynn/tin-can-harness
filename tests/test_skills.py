@@ -187,6 +187,50 @@ def test_dependencies_and_unusable_tool_pointer(tmp_path):
     assert not next(item for item in manager.skill_index() if item["name"] == "grill-me")["available"]
 
 
+class WholeRepoGitHub(GitHub):
+    """GitHub double that can grow a second skill to simulate upstream publishes."""
+
+    def __init__(self):
+        super().__init__()
+        self.extra_skill = False
+        self.tree_fetches = 0
+
+    def get(self, url, headers=None):
+        if "/git/trees/" in url:
+            self.tree_fetches += 1
+        if self.extra_skill and url.endswith("/skills/extra/SKILL.md"):
+            return Response(
+                url,
+                content=b"---\nname: extra\ndescription: An extra skill.\n---\nExtra\n",
+            )
+        if self.extra_skill and "/git/trees/" in url:
+            response = super().get(url, headers)
+            response._body["tree"] = response._body["tree"] + [
+                {"path": "skills/extra/SKILL.md", "type": "blob", "mode": "100644",
+                 "size": 60},
+            ]
+            return response
+        return super().get(url, headers)
+
+
+def test_whole_repository_default_installs_every_skill(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    client = WholeRepoGitHub()
+    monkeypatch.setattr(skills, "DEFAULTS", (("acme/demo", None, None),))
+    manager = SkillManager(tmp_path / "data", client)
+    result = manager.sync_defaults(check_updates=False)
+    assert result["installed"] == ["sample"]
+    assert [item["name"] for item in manager.list_installed()] == ["sample"]
+    # One repository fetch is shared by cataloguing and staging the install.
+    assert client.tree_fetches == 1
+    # A skill published upstream later is picked up by the next sync.
+    client.extra_skill = True
+    result = manager.sync_defaults(check_updates=False)
+    assert result["installed"] == ["extra"]
+    assert [item["name"] for item in manager.list_installed()] == ["extra", "sample"]
+    assert client.tree_fetches == 2
+
+
 def test_failed_replacement_preserves_old_files(tmp_path):
     manager, client = _installable_manager(tmp_path)
     manager.install_skill("https://github.com/acme/demo", "skills/sample")

@@ -862,10 +862,10 @@ class Agent:
             return False, risk, reason
         if self.approval == "Manual":
             return True, risk, reason
-        # Smart mode: file writes and edits always show a diff and wait for the
-        # user; shell commands pause only when risky, and credential reads pause.
-        if name in ("write_file", "edit_file"):
-            return True, risk, reason
+        # Smart mode: editing files inside the workspace is safe - all paths
+        # are resolved and confined to the project folder, so writes and edits
+        # run without pausing (the diff is still shown in the transcript).
+        # Shell commands pause only when risky, and credential reads always pause.
         return risk == "HIGH" or bool(credential_path), risk, reason
 
     def _missing_required_args(self, name: str, args: dict) -> str | None:

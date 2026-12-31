@@ -30,12 +30,11 @@ MAX_SKILL_NAME = 64
 MAX_DESCRIPTION = 1024
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 DEFAULTS = (
-    ("mattpocock/skills", "skills/productivity/grill-me", None),
-    ("mattpocock/skills", "skills/productivity/grilling", None),
-    ("mattpocock/skills", "skills/engineering/tdd", None),
-    ("mattpocock/skills", "skills/engineering/improve-codebase-architecture", None),
-    ("mattpocock/skills", "skills/engineering/codebase-design", None),
-    ("mattpocock/skills", "skills/productivity/writing-great-skills", None),
+    # Every skill published in Matt Pocock's repository. A None path means
+    # "all skills in the repository", discovered from the repository tree at
+    # sync time, so newly published upstream skills install without a code
+    # change here.
+    ("mattpocock/skills", None, None),
     ("anthropics/skills", "skills/frontend-design", "719bc4d770751e89b8937629f83a2f87bcdef070"),
     ("DietrichGebert/ponytail", "skills/ponytail", "c01848810e995f356b91dfcf5d1d24fa8c5dda67"),
     ("DietrichGebert/ponytail", "skills/ponytail-review", "c01848810e995f356b91dfcf5d1d24fa8c5dda67"),
@@ -540,9 +539,20 @@ class SkillManager:
         return target
 
     def _stage_install(self, owner: str, repo: str, path: str, name: str | None = None,
-                       expected_sha: str | None = None, allow_stale=True) -> dict:
+                       expected_sha: str | None = None, allow_stale=True,
+                       _shared: dict | None = None) -> tuple[Path, dict]:
+        """Stage one skill's files and return (staging directory, metadata).
+
+        Pass ``_shared={}`` to reuse one repository fetch across many installs.
+        """
         path = _safe_relative(path)
-        repo_data = self._repo_data(owner, repo, expected_sha, allow_stale=allow_stale)
+        if _shared is None:
+            repo_data = self._repo_data(owner, repo, expected_sha, allow_stale=allow_stale)
+        else:
+            cache_key = (owner, repo, expected_sha)
+            if cache_key not in _shared:
+                _shared[cache_key] = self._repo_data(owner, repo, expected_sha, allow_stale=allow_stale)
+            repo_data = _shared[cache_key]
         commit = repo_data["commit"]
         if expected_sha:
             commit = expected_sha
@@ -886,7 +896,6 @@ class SkillManager:
         installed_now = set()
         repository_data = {}
         for repo, path, pinned_commit in DEFAULTS:
-            key = f"{repo}:{path}"
             try:
                 owner, repository = repo.split("/", 1)
                 data_key = (owner, repository, pinned_commit)
@@ -896,32 +905,45 @@ class SkillManager:
                     )
                 repo_data = repository_data[data_key]
                 repo_url = f"https://github.com/{repo}"
-                entries = self._catalog(repo_data, repo_url, {path})
-                entry = next((item for item in entries if item["skill_path"] == path), None)
-                if entry is None:
-                    self._registry["defaults"][key] = {
-                        "repo_url": repo_url,
-                        "skill_path": path,
-                        "available": False,
-                        "reason": "Requested starter skill path is absent from the repository tree.",
-                    }
-                    result["unavailable"].append(self._registry["defaults"][key])
-                    continue
-                self._registry["defaults"][key] = entry
-                if not entry.get("description"):
-                    result["unavailable"].append(entry)
-                    continue
-                if entry["name"] not in self._registry["skills"]:
-                    if pinned_commit:
-                        stage, metadata = self._stage_install(
-                            owner, repository, path, expected_sha=pinned_commit
-                        )
-                        self._replace_skill(stage, metadata)
-                        installed = self._enriched(metadata["name"])
-                    else:
-                        installed = self.install_skill(repo_url, path)
-                    result["installed"].append(installed["name"])
-                    installed_now.add(installed["name"])
+                # A None path is a whole-repository default: every skill the
+                # repository currently publishes, discovered from its tree.
+                targets = self._tree_skills(repo_data) if path is None else [path]
+                shared = {} if pinned_commit is None else None
+                if shared is not None:
+                    shared[(owner, repository, pinned_commit)] = repo_data
+                for target in targets:
+                    key = f"{repo}:{target}"
+                    try:
+                        entries = self._catalog(repo_data, repo_url, {target})
+                        entry = next((item for item in entries if item["skill_path"] == target), None)
+                        if entry is None:
+                            self._registry["defaults"][key] = {
+                                "repo_url": repo_url,
+                                "skill_path": target,
+                                "available": False,
+                                "reason": "Requested starter skill path is absent from the repository tree.",
+                            }
+                            result["unavailable"].append(self._registry["defaults"][key])
+                            continue
+                        self._registry["defaults"][key] = entry
+                        if not entry.get("description"):
+                            result["unavailable"].append(entry)
+                            continue
+                        if entry["name"] not in self._registry["skills"]:
+                            if pinned_commit:
+                                stage, metadata = self._stage_install(
+                                    owner, repository, target, expected_sha=pinned_commit
+                                )
+                            else:
+                                stage, metadata = self._stage_install(
+                                    owner, repository, target, _shared=shared
+                                )
+                            self._replace_skill(stage, metadata)
+                            installed = self._enriched(metadata["name"])
+                            result["installed"].append(installed["name"])
+                            installed_now.add(installed["name"])
+                    except SkillError as exc:
+                        result["errors"].append({"repo": repo, "skill_path": target, "error": str(exc)})
             except SkillError as exc:
                 result["errors"].append({"repo": repo, "skill_path": path, "error": str(exc)})
         if check_updates and self._registry.get("auto_update_skills", True):
