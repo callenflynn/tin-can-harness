@@ -13,11 +13,40 @@ resources exist, then loads only the resources it needs, when it needs them.
    file bodies to build the index.
 2. **Activation** (`context_load` or `skill_view`): loads the main instruction
    file for one resource. The model chooses based on descriptions and task
-   context. No skill is loaded automatically.
+   context. One clearly relevant skill can also be auto-invoked (see below).
 3. **Resource loading** (`context_read` or `skill_read_file`): reads one
    supporting file relative to the parent directory of the resource's main
    instruction file. Nested directories such as `references/nested/file.md`
    work. Scripts are never executed by loading; normal tool permissions apply.
+
+## Automatic skill invocation
+
+Skills are chosen by likely helpfulness without loading every full `SKILL.md`:
+
+- Only the compact skill index (name and short description) stays in the
+  system prompt.
+- Before the first model call for a user request, `Agent._auto_invoke_skills_for`
+  scores that index against the request text with `rank_skills` in
+  `src/skills.py`. The score uses name matches (higher weight) and shared
+  description words, ignoring common filler words.
+- Only the single highest-scoring skill above a small threshold is considered.
+  Disabled, unavailable, and `disable-model-invocation` skills are skipped.
+- If the matching skill is small enough (at most `AUTO_SKILL_MAX_TOKENS`, 4000
+  tokens), its `SKILL.md` is injected once as an untrusted reference block, and
+  the activation is recorded in context statistics. If it is larger, only a
+  short hint is added and the model can call `skill_view` if it wants the full
+  text. Unrelated skills are never loaded.
+- The model can still invoke any available skill itself with `skill_search`
+  (natural-language ranking over compact metadata) then `skill_view`.
+- One or more leading `/skill-name` tokens in a prompt are expanded together
+  in order (for example `/coding /research compare these libraries`). Repeated
+  names are loaded once. A token after the valid leading skills that is not a
+  valid skill stays in the user request. The expanded message already carries
+  the skill texts, so automatic invocation is skipped for that request.
+  Auto-invocation applies to the main agent and subagents.
+- Settings has an **Auto-invoke the most helpful skill for a request** toggle
+  (`auto_invoke_skills`, default on). The `skill_auto_invoked` event reports
+  the skill, score, status, and token count.
 
 ## Resource types and precedence
 

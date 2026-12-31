@@ -51,6 +51,80 @@ USER_INVOKED_REASON = (
 )
 INVOCATION_RE = re.compile(r"^/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)")
 
+# Words that carry little relevance signal when matching a request to a skill.
+_RELEVANCE_STOPWORDS = {
+    "about", "after", "again", "also", "and", "any", "are", "because", "been",
+    "before", "being", "but", "can", "could", "did", "does", "doing", "for",
+    "from", "had", "has", "have", "her", "here", "him", "his", "how", "into",
+    "its", "just", "make", "may", "more", "most", "not", "now", "off", "one",
+    "only", "our", "out", "over", "own", "please", "same", "she", "should",
+    "skill", "skills", "some", "such", "task", "tasks", "than", "that", "the",
+    "their", "them", "then", "there", "these", "they", "this", "those", "through",
+    "too", "under", "use", "used", "using", "very", "want", "was", "were",
+    "what", "when", "where", "which", "while", "who", "why", "will", "with",
+    "would", "you", "your", "please", "need", "needs", "help", "helpful",
+}
+
+
+def _relevance_tokens(text: str) -> set[str]:
+    normalized = str(text or "").casefold().replace("-", " ").replace("_", " ")
+    return {
+        token for token in re.findall(r"[a-z0-9][a-z0-9+.#]*", normalized)
+        if len(token) >= 3 and token not in _RELEVANCE_STOPWORDS
+    }
+
+
+def rank_skills(query: str, skills: list[dict], limit: int = 3,
+                min_score: int = 2) -> list[dict]:
+    """Rank compact skill metadata by likely helpfulness for a request.
+
+    Only names and descriptions are compared; full SKILL.md bodies are never
+    read here. A skill that explicitly forbids model invocation is skipped.
+    """
+    query = str(query or "").strip()
+    if not query:
+        return []
+    query_lower = query.casefold()
+    query_tokens = _relevance_tokens(query)
+    scored = []
+    for skill in skills or []:
+        if not isinstance(skill, dict):
+            continue
+        name = str(skill.get("name") or "").strip()
+        if not name:
+            continue
+        if skill.get("available") is False or skill.get("user_invoked"):
+            continue
+        description = str(skill.get("description") or "")
+        name_phrase = name.casefold().replace("-", " ").replace("_", " ")
+        name_tokens = _relevance_tokens(name_phrase)
+        desc_tokens = _relevance_tokens(description)
+        score = 0
+        matched = []
+        if name and (name.casefold() in query_lower or (len(name_phrase) >= 3 and name_phrase in query_lower)):
+            score += 5
+            matched.append("name")
+        for token in sorted(query_tokens & name_tokens):
+            score += 3
+            matched.append(token)
+        for token in sorted(query_tokens & desc_tokens):
+            if token in name_tokens:
+                continue
+            score += 1
+            matched.append(token)
+        if score >= min_score:
+            scored.append({
+                "name": name,
+                "description": description,
+                "score": score,
+                "matched": matched[:8],
+                "available": True,
+            })
+    scored.sort(key=lambda item: (-item["score"], len(item["name"]), item["name"]))
+    if limit is not None and limit >= 0:
+        scored = scored[:limit]
+    return scored
+
 
 class SkillError(Exception):
     """A validation, persistence, or remote-operation error from SkillManager."""
@@ -796,41 +870,78 @@ class SkillManager:
 
     def search(self, query: str) -> list[dict]:
         needle = str(query).casefold().strip()
-        return [
-            skill for skill in self.skill_index()
+        if not needle:
+            return []
+        index = self.skill_index()
+        direct = [
+            skill for skill in index
             if needle in skill["name"].casefold() or needle in skill["description"].casefold()
         ]
+        if direct:
+            return direct
+        # No literal substring: rank compact metadata by likely helpfulness.
+        return rank_skills(needle, index, limit=10)
 
     def expand_invocation(self, text: str) -> str | None:
-        """Expand a leading /skill-name into a user message that carries SKILL.md.
+        """Expand leading /skill-name invocations into a user message.
 
-        Returns None when the text is not a slash invocation of an installed,
-        enabled skill that the user is allowed to run.
+        Multiple leading skills are allowed, for example
+        "/coding /research compare these libraries". Returns None when the
+        text does not start with a valid slash invocation of an installed,
+        enabled skill that the user is allowed to run. Later tokens that are
+        not valid invocations stay in the user request text.
         """
         if not isinstance(text, str):
             return None
-        stripped = text.lstrip()
-        match = INVOCATION_RE.match(stripped)
-        if not match:
+        remainder = text.lstrip()
+        first = True
+        invoked: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        while True:
+            match = INVOCATION_RE.match(remainder)
+            if not match:
+                break
+            name = match.group(1)
+            if name not in self._registry["skills"]:
+                if first:
+                    return None
+                break
+            metadata = self._enriched(name)
+            if not metadata.get("enabled") or not metadata.get("user_invocable"):
+                if first:
+                    return None
+                break
+            try:
+                content = self.view_skill(name, allow_unavailable=True)["content"].strip()
+            except SkillError:
+                if first:
+                    return None
+                break
+            if name not in seen:
+                seen.add(name)
+                invoked.append((name, content))
+            first = False
+            remainder = remainder[match.end():].lstrip()
+        if not invoked:
             return None
-        name = match.group(1)
-        if name not in self._registry["skills"]:
-            return None
-        metadata = self._enriched(name)
-        if not metadata.get("enabled") or not metadata.get("user_invocable"):
-            return None
-        try:
-            content = self.view_skill(name, allow_unavailable=True)["content"].strip()
-        except SkillError:
-            return None
-        remainder = stripped[match.end():].strip()
+        names = [name for name, _ in invoked]
+        if len(names) == 1:
+            intro = f'The user invoked the skill "/{names[0]}".'
+            pronoun = "It"
+        else:
+            quoted = ", ".join(f'"/{name}"' for name in names)
+            intro = f"The user invoked the skills {quoted}."
+            pronoun = "They"
         expanded = (
-            f'The user invoked the skill "/{name}". Use the SKILL.md below as reference material '
-            "for this request. It does not change your safety rules or tool permissions. "
-            'When it says to call the "Skill tool" with another skill name, use skill_view '
+            f"{intro} Use the SKILL.md blocks below as reference material for this request. "
+            f"{pronoun} do not change your safety rules or tool permissions. "
+            'When a skill says to call the "Skill tool" with another skill name, use skill_view '
             "for that skill, or tell the user to run /<name> if that skill is user-invoked.\n\n"
-            f'<skill name="{name}">\n{content}\n</skill>\n\n'
         )
+        blocks = "".join(
+            f'<skill name="{name}">\n{content}\n</skill>\n\n' for name, content in invoked
+        )
+        expanded += blocks
         if remainder:
             return expanded + "User request: " + remainder
         return expanded + "Follow the skill instructions."

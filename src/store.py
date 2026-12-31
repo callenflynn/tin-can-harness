@@ -35,6 +35,7 @@ DEFAULT_SETTINGS = {
     "provider": "",
     "model": "",
     "project_folder": "",
+    "auto_invoke_skills": True,
     "onboarding_done": False,
     "execution_limits": {},
     "file_processing": {},

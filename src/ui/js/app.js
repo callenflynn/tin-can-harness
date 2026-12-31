@@ -50,6 +50,7 @@ const state = {
   perms: 'Smart', // Manual | Smart | Auto
   persistent: false, // continues to work nonstop
   autoUpdateSkills: true, // update skills automatically from remote source
+  autoInvokeSkills: true, // auto-invoke the most relevant skill for a request
   onboardingDone: false, // onboarding and setup
   model: '',// current selected model
   models: [], // available models
@@ -2259,7 +2260,6 @@ function renderSubagentModels(body) {
     '<div><dt>Default reasoning</dt><dd>' + escapeHtml(config.default_reasoning || 'medium') + '</dd></div>' +
     '<div><dt>Fallback model</dt><dd>' + escapeHtml(config.fallback_model || 'None (first enabled)') + '</dd></div>' +
     '<div><dt>Max concurrent</dt><dd>' + escapeHtml(String(config.max_concurrent || 3)) + '</dd></div>' +
-    '<div><dt>Max steps</dt><dd>' + escapeHtml(String(config.max_steps || 20)) + '</dd></div>' +
     '<div><dt>Max duration</dt><dd>' + escapeHtml(String(config.max_duration || 600)) + 's</dd></div>' +
     '<div><dt>Tool execution</dt><dd>' + (config.allow_tool_execution ? 'Allowed (write tools granted explicitly)' : 'Read-only only') + '</dd></div>' +
     '<div><dt>Parallel</dt><dd>' + (config.allow_parallel ? 'Allowed' : 'Sequential') + '</dd></div>' +
@@ -2428,15 +2428,12 @@ function editSubagentDefaults() {
   if (reasoning === null) return;
   const concurrent = window.prompt('Max concurrent subagents:', String(config.max_concurrent || 3));
   if (concurrent === null) return;
-  const steps = window.prompt('Max execution steps:', String(config.max_steps || 20));
-  if (steps === null) return;
   const duration = window.prompt('Max execution duration (seconds):', String(config.max_duration || 600));
   if (duration === null) return;
   const toolExec = window.confirm('Allow subagent tool execution (write tools)?') ? true : false;
   saveSubagentDefaults({
     default_reasoning: reasoning.trim(),
     max_concurrent: parseInt(concurrent, 10) || 3,
-    max_steps: parseInt(steps, 10) || 20,
     max_duration: parseInt(duration, 10) || 600,
     allow_tool_execution: toolExec,
   });
@@ -2842,13 +2839,42 @@ function getVisibleSlashItems() {
   return Array.from(slashMenu.querySelectorAll('.slash-item')).filter((el) => el.style.display !== 'none');
 }
 
+function insertSlashCommand(cmd) {
+  const value = promptInput.value || '';
+  const pos = typeof promptInput.selectionStart === 'number' ? promptInput.selectionStart : value.length;
+  const before = value.slice(0, pos);
+  const after = value.slice(pos);
+  const match = before.match(/(^|\s)(\/[^\s]*)$/);
+  let next;
+  let cursor;
+  if (match) {
+    const start = before.length - match[2].length;
+    const prefix = before.slice(0, start);
+    next = prefix + cmd + after;
+    cursor = prefix.length + cmd.length;
+  } else {
+    const sep = value && !/\s$/.test(value) ? ' ' : '';
+    next = before + sep + cmd + after;
+    cursor = (before + sep + cmd).length;
+  }
+  promptInput.value = next;
+  autoResize();
+  updateSendButton();
+  promptInput.focus();
+  try { promptInput.setSelectionRange(cursor, cursor); } catch (err) { /* ignore */ }
+  slashMenu.classList.remove('open');
+}
+
 function updateSlashMenu() {
-  const value = promptInput.value;
-  if (!value.startsWith('/') || value.includes(' ') || value.includes('\n')) {
+  const value = promptInput.value || '';
+  const pos = typeof promptInput.selectionStart === 'number' ? promptInput.selectionStart : value.length;
+  const before = value.slice(0, pos);
+  const match = before.match(/(^|\s)(\/[^\s]*)$/);
+  if (!match) {
     slashMenu.classList.remove('open');
     return;
   }
-  const query = value.toLowerCase();
+  const query = match[2].toLowerCase();
   let visibleCount = 0;
   slashMenu.querySelectorAll('.slash-item').forEach((item) => {
     const cmd = item.dataset.cmd.trim().toLowerCase();
@@ -3373,6 +3399,7 @@ async function loadState() {
   state.perms = data.approval || 'Smart';
   state.persistent = !!data.persistent;
   state.autoUpdateSkills = data.auto_update_skills !== false;
+  state.autoInvokeSkills = data.auto_invoke_skills !== false;
   state.onboardingDone = !!data.onboarding_done;
   state.model = data.model || '';
   state.models = data.models || [];
@@ -3401,6 +3428,8 @@ async function loadState() {
   renderAll();
   renderAttachments();
   $('settingsAutoSkillsSwitch').classList.toggle('on', state.autoUpdateSkills);
+  const autoInvokeSwitch = $('settingsAutoInvokeSkillsSwitch');
+  if (autoInvokeSwitch) autoInvokeSwitch.classList.toggle('on', state.autoInvokeSkills);
 
   if (state.projectPath) {
     try {
@@ -3742,6 +3771,18 @@ function setAutoUpdateSkills(value) {
   }
 }
 
+function setAutoInvokeSkills(value) {
+  state.autoInvokeSkills = !!value;
+  const toggle = $('settingsAutoInvokeSkillsSwitch');
+  if (toggle) toggle.classList.toggle('on', state.autoInvokeSkills);
+  if (BRIDGE) {
+    BRIDGE.save_settings({ auto_invoke_skills: state.autoInvokeSkills }).then((result) => {
+      if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Settings update failed.');
+    }).catch((err) => showToast('Could not save skill invocation setting: ' + err.message));
+  }
+  showToast(state.autoInvokeSkills ? 'Auto-invoked skills ON' : 'Auto-invoked skills OFF');
+}
+
 function openInspector(tab) {
   setInspectorOpen(true);
   state.inspectorTab = tab;
@@ -3863,6 +3904,8 @@ function bindEvents() {
 
   $('persistBtn').addEventListener('click', () => setPersistent(!state.persistent));
   $('settingsAutoSkillsSwitch').addEventListener('click', () => setAutoUpdateSkills(!state.autoUpdateSkills));
+  const autoInvokeToggle = $('settingsAutoInvokeSkillsSwitch');
+  if (autoInvokeToggle) autoInvokeToggle.addEventListener('click', () => setAutoInvokeSkills(!state.autoInvokeSkills));
   const uploadBtn = $('uploadFileBtn');
   const uploadInput = $('fileUploadInput');
   if (uploadBtn && uploadInput) {
@@ -4077,12 +4120,7 @@ function bindEvents() {
       if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
         e.preventDefault();
         const chosen = items[state.slashIndex];
-        if (chosen) {
-          promptInput.value = chosen.dataset.cmd;
-          slashMenu.classList.remove('open');
-          autoResize();
-          updateSendButton();
-        }
+        if (chosen) insertSlashCommand(chosen.dataset.cmd);
         return;
       }
     }
@@ -4123,11 +4161,7 @@ function bindEvents() {
   slashMenu.addEventListener('click', (e) => {
     const item = e.target.closest('.slash-item');
     if (!item) return;
-    promptInput.value = item.dataset.cmd;
-    slashMenu.classList.remove('open');
-    autoResize();
-    updateSendButton();
-    promptInput.focus();
+    insertSlashCommand(item.dataset.cmd);
   });
 
   starterChipsEl.addEventListener('click', (e) => {

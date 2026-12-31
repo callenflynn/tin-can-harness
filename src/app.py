@@ -105,7 +105,7 @@ def _qt_window_actions():
 
     return WindowActions()
 
-
+# bu bu buggin
 class Bridge:
     def __init__(self, window, store=None, api=None, window_actions=None):
         self.window = window
@@ -133,6 +133,7 @@ class Bridge:
         if self.approval not in ("Manual", "Smart", "Auto"):
             self.approval = "Smart"
         self.persistent = bool(self.settings.get("persistent"))
+        self.auto_invoke_skills = self.settings.get("auto_invoke_skills", True) is not False
         self.theme = self.settings.get("theme") or "ember"
         self.titlebar = self.settings.get("titlebar", True) is not False
         self.base_url = self.settings.get("base_url") or DEFAULT_BASE_URL
@@ -236,6 +237,7 @@ class Bridge:
             "mode": self.mode,
             "approval": self.approval,
             "persistent": self.persistent,
+            "auto_invoke_skills": self.auto_invoke_skills,
             "onboarding_done": bool(self.store.get("onboarding_done"))
             or self.store.has_successful_reply(),
             "model": self.model,
@@ -435,8 +437,8 @@ class Bridge:
 
     def save_settings(self, settings):
         for key in ("theme", "mode", "model", "approval", "persistent", "auto_update_skills",
-                     "ponytail_mode", "titlebar", "execution_limits", "fallback_model",
-                     "fallback_base_url", "fallback_api_key", "file_processing"):
+                     "auto_invoke_skills", "ponytail_mode", "titlebar", "execution_limits",
+                     "fallback_model", "fallback_base_url", "fallback_api_key", "file_processing"):
             if key in settings and settings[key] is not None:
                 self.settings[key] = settings[key]
                 self.store.set(key, settings[key])
@@ -454,6 +456,7 @@ class Bridge:
         if approval in ("Manual", "Smart", "Auto"):
             self.approval = approval
         self.persistent = bool(self.settings.get("persistent"))
+        self.auto_invoke_skills = self.settings.get("auto_invoke_skills", True) is not False
         self.auto_update_skills = self.settings.get("auto_update_skills", True) is not False
         ponytail_mode = self.settings.get("ponytail_mode")
         if ponytail_mode in ("", "lite", "full", "ultra", "off"):

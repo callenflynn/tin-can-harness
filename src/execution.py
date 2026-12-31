@@ -32,21 +32,19 @@ ACTIVE_STATUSES = (QUEUED, RUNNING, WAITING_FOR_MODEL, EXECUTING_TOOLS, RECOVERI
 TERMINAL_STATUSES = (COMPLETED, FAILED, CANCELLED)
 
 DEFAULT_LIMITS = {
-    "max_iterations": 25,
     "max_tool_executions": 200,
     "max_consecutive_failures": 5,
     "max_recoveries": 4,
     "max_duration": 1800.0,
     "max_continuations": 4,
     "max_stall_rounds": 4,
-    "persistent_max_iterations": 200,
 }
 
 
 class ExecutionLimits:
     """Resolved, validated execution limits for one run."""
 
-    def __init__(self, overrides: dict | None = None, persistent: bool = False):
+    def __init__(self, overrides: dict | None = None):
         merged = dict(DEFAULT_LIMITS)
         for key, value in (overrides or {}).items():
             if key not in DEFAULT_LIMITS or value is None:
@@ -55,11 +53,6 @@ class ExecutionLimits:
                 merged[key] = type(DEFAULT_LIMITS[key])(value)
             except (TypeError, ValueError):
                 continue
-        if persistent:
-            merged["max_iterations"] = max(
-                int(merged["max_iterations"]), int(merged["persistent_max_iterations"])
-            )
-        self.max_iterations = max(1, int(merged["max_iterations"]))
         self.max_tool_executions = max(1, int(merged["max_tool_executions"]))
         self.max_consecutive_failures = max(1, int(merged["max_consecutive_failures"]))
         self.max_recoveries = max(0, int(merged["max_recoveries"]))
@@ -69,7 +62,6 @@ class ExecutionLimits:
 
     def to_dict(self) -> dict:
         return {
-            "max_iterations": self.max_iterations,
             "max_tool_executions": self.max_tool_executions,
             "max_consecutive_failures": self.max_consecutive_failures,
             "max_recoveries": self.max_recoveries,

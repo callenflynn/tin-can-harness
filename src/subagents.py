@@ -23,7 +23,6 @@ from context import ContextManager, READ_ONLY_CONTEXT_TOOLS
 from store import Store
 
 DEFAULT_MAX_CONCURRENT = 3
-DEFAULT_MAX_STEPS = 20
 DEFAULT_MAX_DURATION = 600  # seconds
 DEFAULT_MAX_TOKENS = 100_000
 DEFAULT_MAX_TOTAL_TOKENS = 500_000
@@ -47,10 +46,10 @@ class Subagent:
         model_config: dict,
         reasoning: str | None,
         tools: list[str],
-        max_steps: int,
         requested_model: str | None,
         status: str = "pending",
         file_ids: list[str] | None = None,
+        max_steps: int | None = None,
     ):
         self.id = subagent_id
         self.task = task
@@ -58,7 +57,6 @@ class Subagent:
         self.model_config = model_config
         self.reasoning = reasoning
         self.tools = list(tools)
-        self.max_steps = max_steps
         self.requested_model = requested_model
         self.file_ids = list(file_ids or [])
         self.status = status
@@ -92,7 +90,6 @@ class Subagent:
             "model_config": self.model_config,
             "reasoning": self.reasoning,
             "tools": self.tools,
-            "max_steps": self.max_steps,
             "requested_model": self.requested_model,
             "status": self.status,
             "started_at": self.started_at,
@@ -143,7 +140,6 @@ def _default_subagent_config() -> dict:
         "default_model": "",
         "default_reasoning": "medium",
         "max_concurrent": DEFAULT_MAX_CONCURRENT,
-        "max_steps": DEFAULT_MAX_STEPS,
         "max_duration": DEFAULT_MAX_DURATION,
         "fallback_model": "",
         "allow_auto_delegation": True,
@@ -239,7 +235,7 @@ class SubagentManager:
         for key in ("default_model", "default_reasoning", "fallback_model"):
             if isinstance(raw.get(key), str):
                 base[key] = raw[key]
-        for key in ("max_concurrent", "max_steps", "max_duration", "max_tokens_per_subagent", "max_total_tokens"):
+        for key in ("max_concurrent", "max_duration", "max_tokens_per_subagent", "max_total_tokens"):
             if isinstance(raw.get(key), int) and raw[key] > 0:
                 base[key] = raw[key]
         for key in ("allow_auto_delegation", "allow_parallel", "allow_tool_execution", "allow_recursive"):
@@ -267,7 +263,7 @@ class SubagentManager:
                 if key == "default_reasoning" and patch[key] not in REASONING_LEVELS:
                     raise SubagentError(f"Invalid reasoning level: {patch[key]!r}")
                 self._config[key] = patch[key]
-        for key in ("max_concurrent", "max_steps", "max_duration", "max_tokens_per_subagent", "max_total_tokens"):
+        for key in ("max_concurrent", "max_duration", "max_tokens_per_subagent", "max_total_tokens"):
             if key in patch:
                 value = patch[key]
                 if not isinstance(value, int) or value <= 0:
@@ -411,12 +407,12 @@ class SubagentManager:
         model: str | None,
         reasoning: str | None,
         tools: list[str] | None,
-        max_steps: int | None,
         main_model: str,
         main_base_url: str,
         main_api_key: str | None,
         output_format: str = "report",
         file_ids: list[str] | None = None,
+        max_steps: int | None = None,
     ) -> Subagent:
         if not isinstance(task, str) or not task.strip():
             raise SubagentError("A subagent task is required.")
@@ -424,7 +420,6 @@ class SubagentManager:
             raise SubagentError(f"Invalid reasoning effort: {reasoning!r}")
         model_config, actual_model = self.select_model(model, main_model, main_base_url, main_api_key)
         reasoning = reasoning or self._config.get("default_reasoning") or "medium"
-        steps = max_steps or self._config.get("max_steps") or DEFAULT_MAX_STEPS
         tool_names = self._granted_tools(tools)
         subagent = Subagent(
             subagent_id=uuid.uuid4().hex,
@@ -433,7 +428,6 @@ class SubagentManager:
             model_config=model_config,
             reasoning=reasoning,
             tools=tool_names,
-            max_steps=steps,
             requested_model=model,
             file_ids=list(file_ids or []),
         )
@@ -590,7 +584,6 @@ class SubagentManager:
                     persistent=False,
                     skill_manager=self.skill_manager,
                     allowed_tools=delegated_tools,
-                    max_steps=subagent.max_steps,
                     system_prompt=system_prompt,
                     subagent=True,
                     file_ids=subagent.file_ids,

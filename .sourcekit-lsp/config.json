@@ -1,0 +1,10 @@
+{
+  "swiftPM": {
+    "swiftCompilerFlags": [
+      "-sdk",
+      "/home/cal/.local/share/ios-linux-sdk/iPhoneOS.sdk",
+      "-target",
+      "arm64-apple-ios17.0"
+    ]
+  }
+}

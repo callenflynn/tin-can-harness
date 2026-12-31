@@ -199,6 +199,29 @@ def test_dependencies_and_user_invoked_skills(tmp_path):
     assert manager.expand_invocation("/grill-me") is None
 
 
+def test_multiple_manual_skill_invocations_per_prompt(tmp_path):
+    manager, client = _installable_manager(tmp_path)
+    client.frontmatter = "---\nname: alpha\ndescription: Alpha work.\n---\nALPHA BODY\n"
+    manager.install_skill("https://github.com/acme/demo", "skills/sample", name="alpha")
+    client.frontmatter = "---\nname: beta\ndescription: Beta work.\n---\nBETA BODY\n"
+    manager.install_skill("https://github.com/acme/demo", "skills/sample", name="beta")
+    expanded = manager.expand_invocation("/alpha /beta compare both")
+    assert '<skill name="alpha">' in expanded and "ALPHA BODY" in expanded
+    assert '<skill name="beta">' in expanded and "BETA BODY" in expanded
+    assert expanded.index('name="alpha"') < expanded.index('name="beta"')
+    assert expanded.endswith("User request: compare both")
+    assert "invoked the skills" in expanded
+    # Repeating the same skill does not duplicate its body.
+    repeated = manager.expand_invocation("/alpha /alpha task")
+    assert repeated.count('<skill name="alpha">') == 1
+    # An unknown token after a valid skill stays in the user request.
+    partial = manager.expand_invocation("/alpha /unknown do it")
+    assert '<skill name="alpha">' in partial
+    assert partial.endswith("User request: /unknown do it")
+    # A first token that is not a valid skill still returns None.
+    assert manager.expand_invocation("/unknown /alpha hi") is None
+
+
 def test_sync_defaults_reuses_repo_data_and_check_updates_falls_back_to_cache(tmp_path, monkeypatch):
     manager, client = _installable_manager(tmp_path)
     calls = []

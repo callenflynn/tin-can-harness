@@ -143,8 +143,8 @@ TOOL_DOCS = {
     "edit_file": "edit_file(path, old_str, new_str) replaces exactly one exact match. It fails on zero or multiple matches, so read the file first. Explicit paths override workspace defaults.",
     "run_command": "run_command(command) runs a shell command with a 120 second timeout and no sandbox. Uses the workspace directory when attached; otherwise use explicit paths. High-risk commands require approval; subagents never run them.",
     "skills_list": "skills_list() returns installed skill metadata only. Use the compact index in the system prompt instead of calling it repeatedly.",
-    "skill_search": "skill_search(query) filters installed skills by name or description.",
-    "skill_view": "skill_view(name) activates and loads a skill's SKILL.md. It also lists supporting resources. Load a skill only when the task matches its description.",
+    "skill_search": "skill_search(query) ranks installed skills by likely helpfulness for a natural-language request using compact name and description metadata. It does not load full skill bodies.",
+    "skill_view": "skill_view(name) activates and loads one skill's SKILL.md. It also lists supporting resources. You may invoke any available skill yourself when it is helpful. One clearly matching skill may already be auto-invoked for the request.",
     "skill_read_file": "skill_read_file(name, path) reads one supporting file inside a skill directory when the skill's instructions reference it. Nested reference paths are supported.",
     "context_index": "context_index(type) returns the compact index of available context resources. Use it when you need more detail than the system prompt index.",
     "context_load": "context_load(id) activates a context resource (skill, project instruction file, reference, template, example, or memory entry). Identical loads are cached and not injected twice.",
@@ -385,7 +385,7 @@ class ContextManager:
                 "location": location,
                 "activation": (
                     "Load with skill_view or context_load when the task matches this skill's description. "
-                    "Do not load unrelated skills."
+                    "The most relevant skill may be auto-invoked automatically. Do not load unrelated skills."
                 ),
                 "supporting": supporting,
                 "available": available,
@@ -572,7 +572,7 @@ class ContextManager:
             return ""
         lines = []
         groups = [
-            ("Skills (metadata only; activate with skill_view or context_load):", "skill"),
+            ("Skills (metadata only; the most relevant one may be auto-invoked; otherwise use skill_search/skill_view):", "skill"),
             ("User instructions (lower precedence than project instructions):", "user_instructions"),
             ("Project instructions (load when working in this project):", "project_instructions"),
             ("References, templates, examples, working files:", ("reference", "template", "example", "working_file")),
@@ -599,8 +599,12 @@ class ContextManager:
         self._stats["skill_index_tokens"] = estimate_tokens(text)
         return text
 
-    def activate(self, resource_id: str) -> dict:
-        """Load a resource's main instruction file. Cached; never duplicates."""
+    def activate(self, resource_id: str, preloaded_content: str | None = None) -> dict:
+        """Load a resource's main instruction file. Cached; never duplicates.
+
+        preloaded_content lets a caller pass an already-read skill body so the
+        file is not read twice during automatic relevance checks.
+        """
         entry = self._find(resource_id)
         if not entry.get("available", True):
             raise ContextError(entry.get("description") or f"Resource is unavailable: {resource_id}")
@@ -619,7 +623,14 @@ class ContextManager:
             skill_file = (skills_root / name / "SKILL.md") if skills_root else None
             fingerprint = _fingerprint(skill_file) if skill_file else None
             cached = self._cache.get(cache_key)
-            if cached is not None and cached.get("fingerprint") == fingerprint and fingerprint is not None:
+            if preloaded_content is not None:
+                content = preloaded_content
+                if cached is not None and cached.get("fingerprint") != fingerprint:
+                    self._stats["cache_invalidations"] += 1
+                if fingerprint is None:
+                    fingerprint = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                self._cache[cache_key] = {"fingerprint": fingerprint, "content": content}
+            elif cached is not None and cached.get("fingerprint") == fingerprint and fingerprint is not None:
                 content = cached["content"]
                 self._stats["cache_hits"] += 1
             else:
